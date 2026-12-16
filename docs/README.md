@@ -1,8 +1,7 @@
 # Documentation
 
-This folder keeps planning notes and historical material out of the repository root.
+- `REVAMP_PLAN.md` - the 2.0 audit and revamp plan (data truth, broker-style UI, cleanup)
+- `SAFETY_GATES.md` - the full research, paper-evidence, and live-order gate specification
+- `STRATEGY_RESEARCH_LOG.md` - research lane history and decisions
 
-- `QUANT_LAB_AND_BROKER_UI_PLAN.md` - Quant Lab and broker-style UI implementation plan
-- `NEXT_LEVEL_ROADMAP.md` - longer-term product roadmap
-- `APP_IMPROVEMENT_PLAN.md` - app review notes and improvement ideas
-- `archive/` - legacy documentation and one-off scripts kept for reference
+Retired Streamlit-era notes and scripts live in git history (pre-2.0).

@@ -37,10 +37,6 @@ env/
 *~
 .DS_Store
 
-# Streamlit
-.streamlit/
-*.streamlit.app
-
 # Data & cache
 *.csv
 *.parquet
@@ -72,6 +68,11 @@ htmlcov/
 # IDE workspace
 .history/
 
-# Node (if applicable)
+# Node
+# Impeccable working files
+.impeccable/mocks/
+.impeccable/review/
+
+# Node
 node_modules/
 npm-debug.log
