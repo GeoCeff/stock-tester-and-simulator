@@ -67,7 +67,7 @@ symbol,date,open,high,low,close,volume
 AAPL,2026-06-19,210,215,208,214,52000000
 ```
 
-Current build: local dashboard, local IBKR Client Portal Gateway bridge, sample data, CSV import, IBKR auth/account/position/open-order/trade sync, stock contract lookup, IBKR top-of-book snapshot updates when market data is available, market regime, rankings, day/overnight/swing setups, sector/type grouping, strategy evaluation, fee-aware net edge, day-trade eligibility gates, daily max-loss/profit stops, risk gates, durable state/audit files, paper-order journal, live bracket submission when explicitly armed, IBKR manual bracket plan, IBKR account inputs, position/open-order imports, and trade-plan CSV export.
+Current build: local dashboard, local IBKR Client Portal Gateway bridge, real daily bars from the research agent (labelled DEMO fallback when absent), CSV import, IBKR auth/account/position/open-order/trade sync, stock contract lookup, IBKR top-of-book snapshot updates when market data is available, market regime, rankings, day/overnight/swing setups, sector/type grouping, strategy evaluation, fee-aware net edge, day-trade eligibility gates, daily max-loss/profit stops, risk gates, durable state/audit files, paper-order journal, live bracket submission when explicitly armed, IBKR manual bracket plan, IBKR account inputs, position/open-order imports, and trade-plan CSV export.
 
 Semi-autonomous workflow:
 

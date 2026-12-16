@@ -81,6 +81,11 @@
       : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(number);
   }
 
+  function formatSignedPct(value, digits = 2) {
+    const text = formatPct(value, digits);
+    return Number(value) > 0 ? `+${text}` : text;
+  }
+
   function formatPct(value, digits = 2) {
     const number = Number(value);
     return value == null || value === "" || !Number.isFinite(number) ? "-" : `${(number * 100).toFixed(digits)}%`;
@@ -932,6 +937,8 @@
     selectedSetupId: "",
     activeTab: "journal",
     dataSource: "demo",
+    chartRange: 66,
+    rankSort: { key: "score", dir: "desc" },
     mode: "ALERT_ONLY",
     paused: false,
     orders: [],
@@ -1129,7 +1136,8 @@
       if (rows.length) {
         state.data = rows;
         state.dataSource = "research";
-        state.journal.unshift(journalLine(`Loaded real daily bars through ${result.market.latestDate} for ${Object.keys(result.market.bars).length} symbols`, "Data"));
+        // ponytail: page loads are not audit events; keep this note local so the journal stays signal.
+        state.journal.unshift({ time: journalTime(), type: "Data", message: `Loaded real daily bars through ${result.market.latestDate} for ${Object.keys(result.market.bars).length} symbols` });
         return;
       }
     } catch {
@@ -1339,6 +1347,45 @@
       });
     });
     document.getElementById("symbol-search").addEventListener("input", renderRankings);
+    document.getElementById("quote-tape").addEventListener("click", (event) => {
+      const item = event.target.closest(".tape-item");
+      if (item) selectSymbol(item.dataset.symbol);
+    });
+    document.querySelectorAll(".sortable th button").forEach((button) => {
+      button.addEventListener("click", () => {
+        const key = button.dataset.sort;
+        state.rankSort = { key, dir: state.rankSort.key === key && state.rankSort.dir === "desc" ? "asc" : key === "symbol" ? "asc" : "desc" };
+        renderRankings();
+      });
+    });
+    document.querySelectorAll("[data-range]").forEach((button) => {
+      button.addEventListener("click", () => {
+        state.chartRange = Number(button.dataset.range);
+        document.querySelectorAll("[data-range]").forEach((item) => item.classList.toggle("is-active", item === button));
+        drawChart();
+      });
+    });
+    const chart = document.getElementById("price-chart");
+    chart.addEventListener("mousemove", (event) => {
+      const rect = chart.getBoundingClientRect();
+      state.chartHover = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      drawChart();
+    });
+    chart.addEventListener("mouseleave", () => {
+      state.chartHover = null;
+      drawChart();
+    });
+    window.addEventListener("resize", () => drawChart());
+    document.addEventListener("keydown", (event) => {
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "");
+      if (event.key === "/" && !typing) {
+        event.preventDefault();
+        document.getElementById("symbol-search").focus();
+      } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !typing && !event.target.closest?.(".tabs, .app-nav")) {
+        event.preventDefault();
+        moveSelection(event.key === "ArrowDown" ? 1 : -1);
+      }
+    });
     document.getElementById("paper-order").addEventListener("click", submitPaperOrder);
     document.getElementById("queue-live").addEventListener("click", queueLiveOrder);
     document.getElementById("live-submit").addEventListener("click", submitLiveOrder);
@@ -1434,6 +1481,7 @@
     renderDecisionPanel();
     renderResearchPanel();
     renderWorkflow();
+    renderQuoteTape();
     renderWatchlist();
     renderSetupList();
     renderRankings();
@@ -1470,11 +1518,12 @@
     const actions = document.getElementById("decision-actions");
     if (!status || !title || !trade || !numbers || !actions) return;
 
+    document.getElementById("decision-panel").dataset.state = setup && ibkrReadiness(setup).ok ? "ready" : "blocked";
     if (!setup) {
       const evidence = researchEvidence(state.researchAgent);
       status.textContent = "No trade";
       title.textContent = "No setup is ready";
-      trade.textContent = evidence.nextAction;
+      trade.textContent = "No setup passes every research, evidence, and risk gate, so the desk is not proposing an order. That is the expected answer until the research lane earns its paper evidence.";
       numbers.innerHTML = "";
       actions.textContent = `Research gate: ${evidence.holdoutStatus}; paper ${evidence.paperClosed}/30; shadow ${evidence.shadowClosed} closed.`;
       return;
@@ -2067,13 +2116,31 @@
     }
   }
 
+  function renderQuoteTape() {
+    const tape = document.getElementById("quote-tape");
+    if (!tape) return;
+    tape.innerHTML = state.analysis.metrics.map((metric) => {
+      const live = state.ibkr.quotes[metric.symbol]?.last;
+      return `<button type="button" class="tape-item ${metric.symbol === state.selectedSymbol ? "is-selected" : ""}" data-symbol="${metric.symbol}" aria-pressed="${metric.symbol === state.selectedSymbol}">
+        <b>${metric.symbol}</b><span class="tape-last">${formatMoney(live || metric.price)}</span><span class="${metric.ret1 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret1)}</span>
+      </button>`;
+    }).join("");
+  }
+
+  function moveSelection(step) {
+    const symbols = state.analysis?.metrics.map((metric) => metric.symbol) || [];
+    if (!symbols.length) return;
+    const index = symbols.indexOf(state.selectedSymbol);
+    selectSymbol(symbols[(Math.max(index, 0) + step + symbols.length) % symbols.length]);
+  }
+
   function renderWatchlist() {
     const body = document.getElementById("watchlist-body");
     body.innerHTML = state.analysis.metrics.map((metric) => `
       <tr class="${metric.symbol === state.selectedSymbol ? "is-selected" : ""}" data-symbol="${metric.symbol}">
         <td><strong>${metric.symbol}</strong></td>
         <td>${formatMoney(metric.price)}</td>
-        <td class="${metric.ret20 >= 0 ? "positive" : "negative"}">${formatPct(metric.ret20)}</td>
+        <td class="${metric.ret20 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret20)}</td>
         <td>${formatNumber(metric.score, 0)}</td>
       </tr>
     `).join("");
@@ -2084,17 +2151,25 @@
     const query = (document.getElementById("symbol-search")?.value || "").trim().toUpperCase();
     const body = document.getElementById("rankings-body");
     if (!body) return;
+    const { key, dir } = state.rankSort;
+    const sign = dir === "asc" ? 1 : -1;
+    document.querySelectorAll(".sortable th").forEach((th) => {
+      const sortKey = th.querySelector("button")?.dataset.sort;
+      if (sortKey === key) th.setAttribute("aria-sort", dir === "asc" ? "ascending" : "descending");
+      else th.removeAttribute("aria-sort");
+    });
     body.innerHTML = state.analysis.metrics
       .filter((metric) => !query || metric.symbol.includes(query))
+      .sort((a, b) => key === "symbol" ? sign * a.symbol.localeCompare(b.symbol) : sign * ((Number(a[key]) || 0) - (Number(b[key]) || 0)))
       .map((metric) => {
         const setup = bestSetupFor(metric.symbol);
         return `
           <tr class="${metric.symbol === state.selectedSymbol ? "is-selected" : ""}" data-symbol="${metric.symbol}">
             <td><strong>${metric.symbol}</strong></td>
             <td>${formatMoney(metric.price)}</td>
-            <td class="${metric.ret1 >= 0 ? "positive" : "negative"}">${formatPct(metric.ret1)}</td>
-            <td class="${metric.ret5 >= 0 ? "positive" : "negative"}">${formatPct(metric.ret5)}</td>
-            <td class="${metric.ret20 >= 0 ? "positive" : "negative"}">${formatPct(metric.ret20)}</td>
+            <td class="${metric.ret1 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret1)}</td>
+            <td class="${metric.ret5 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret5)}</td>
+            <td class="${metric.ret20 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret20)}</td>
             <td>${formatPct(metric.vol20)}</td>
             <td>${formatNumber(metric.trend * 100, 0)}</td>
             <td>${compactMoney(metric.liquidity)}</td>
@@ -2115,7 +2190,7 @@
     const list = document.getElementById("setup-list");
     const setups = state.analysis.setups
       .filter((setup) => state.selectedStyle === "ALL" || setup.style === state.selectedStyle)
-      .slice(0, 12);
+      .slice(0, 4);
     list.innerHTML = setups.map((setup) => `
       <article class="setup-card ${setup.id === state.selectedSetupId ? "is-selected" : ""}" data-id="${setup.id}" data-symbol="${setup.symbol}">
         <div class="setup-card-top">
@@ -3162,84 +3237,210 @@
     reader.readAsText(file);
   }
 
+  function movingAverage(rows, period) {
+    let sum = 0;
+    return rows.map((row, index) => {
+      sum += row.close;
+      if (index >= period) sum -= rows[index - period].close;
+      return index >= period - 1 ? sum / period : null;
+    });
+  }
+
+  function niceStep(span, target = 5) {
+    const raw = span / Math.max(target, 1);
+    const power = 10 ** Math.floor(Math.log10(raw || 1));
+    const unit = raw / power;
+    return (unit >= 5 ? 10 : unit >= 2 ? 5 : unit >= 1 ? 2 : 1) * power;
+  }
+
+  function chartDateLabel(iso, previous) {
+    const date = new Date(`${iso}T00:00:00Z`);
+    const month = date.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+    return previous && previous.slice(0, 4) !== iso.slice(0, 4) ? `${month} '${iso.slice(2, 4)}` : `${month} ${date.getUTCDate()}`;
+  }
+
   function drawChart() {
     const canvas = document.getElementById("price-chart");
-    if (!canvas || !state.analysis) return;
+    if (!canvas || !state.analysis || typeof getComputedStyle === "undefined") return;
     const metric = state.analysis.metrics.find((item) => item.symbol === state.selectedSymbol) || state.analysis.metrics[0];
     if (!metric) return;
-    const rows = metric.rows.slice(-90);
+    const css = getComputedStyle(document.documentElement);
+    const token = (name, fallback) => css.getPropertyValue(name).trim() || fallback;
+    const color = {
+      grid: token("--chart-grid", "#1c222c"), axis: token("--chart-axis", "#8a95a5"), text: token("--text", "#e6ebf2"),
+      up: token("--up", "#22c55e"), down: token("--down", "#f05252"), sma20: token("--chart-sma20", "#f5a524"),
+      sma50: token("--chart-sma50", "#a78bfa"), entry: token("--chart-entry", "#3b82f6"), panel: token("--panel", "#11151c")
+    };
+    const all = metric.rows;
+    const count = Math.min(state.chartRange || 66, all.length);
+    const start = all.length - count;
+    const rows = all.slice(start);
+    const sma20 = movingAverage(all, 20).slice(start);
+    const sma50 = movingAverage(all, 50).slice(start);
+    const setup = selectedSetup();
+    const levels = setup && setup.symbol === metric.symbol
+      ? [["Entry", setup.entry, color.entry], ["Stop", setup.stop, color.down], ["Target", setup.target, color.up]].filter(([, value]) => Number.isFinite(value) && value > 0)
+      : [];
+
     const ctx = canvas.getContext("2d");
     const rect = canvas.getBoundingClientRect();
     const ratio = window.devicePixelRatio || 1;
     canvas.width = Math.max(1, rect.width * ratio);
     canvas.height = Math.max(1, rect.height * ratio);
-    ctx.scale(ratio, ratio);
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, rect.width, rect.height);
+    ctx.font = "11px 'Segoe UI', system-ui, sans-serif";
+    ctx.textBaseline = "middle";
 
-    const pad = { left: 48, right: 14, top: 18, bottom: 54 };
-    const chartW = rect.width - pad.left - pad.right;
-    const chartH = rect.height - pad.top - pad.bottom;
-    const prices = rows.flatMap((row) => [row.high, row.low]);
-    const min = Math.min(...prices);
-    const max = Math.max(...prices);
-    const priceToY = (price) => pad.top + (max - price) / Math.max(max - min, 0.0001) * chartH;
-    const candleW = Math.max(3, chartW / rows.length * 0.58);
+    const pad = { left: 10, right: 68, top: 30, bottom: 24 };
+    const hasVolume = rows.some((row) => row.volume > 0);
+    const plotW = rect.width - pad.left - pad.right;
+    const fullH = rect.height - pad.top - pad.bottom;
+    const volH = hasVolume ? fullH * 0.18 : 0;
+    const priceH = fullH - volH - (hasVolume ? 8 : 0);
+    const prices = rows.flatMap((row) => [row.high, row.low]).concat(levels.map(([, value]) => value));
+    let min = Math.min(...prices);
+    let max = Math.max(...prices);
+    const margin = (max - min) * 0.06 || max * 0.01;
+    min -= margin;
+    max += margin;
+    const y = (price) => pad.top + (max - price) / (max - min) * priceH;
+    const slot = plotW / rows.length;
+    const x = (index) => pad.left + slot * (index + 0.5);
+    const candleW = Math.max(1, Math.min(12, slot * 0.66));
 
-    ctx.strokeStyle = "#283024";
+    // Grid + price axis
+    const step = niceStep(max - min, 6);
     ctx.lineWidth = 1;
-    for (let i = 0; i < 5; i += 1) {
-      const y = pad.top + chartH * i / 4;
+    for (let tick = Math.ceil(min / step) * step; tick <= max; tick += step) {
+      const ty = Math.round(y(tick)) + 0.5;
+      ctx.strokeStyle = color.grid;
       ctx.beginPath();
-      ctx.moveTo(pad.left, y);
-      ctx.lineTo(rect.width - pad.right, y);
+      ctx.moveTo(pad.left, ty);
+      ctx.lineTo(pad.left + plotW, ty);
       ctx.stroke();
+      ctx.fillStyle = color.axis;
+      ctx.textAlign = "left";
+      ctx.fillText(formatNumber(tick, step < 1 ? 2 : 0), pad.left + plotW + 8, ty);
     }
 
+    // Date axis
+    const labelEvery = Math.max(1, Math.ceil(rows.length / Math.max(2, Math.floor(plotW / 90))));
+    ctx.textAlign = "center";
     rows.forEach((row, index) => {
-      const x = pad.left + index / Math.max(rows.length - 1, 1) * chartW;
-      const up = row.close >= row.open;
-      ctx.strokeStyle = up ? "#4fc37a" : "#ef6a62";
-      ctx.fillStyle = ctx.strokeStyle;
+      if (index % labelEvery !== 0) return;
+      const gx = Math.round(x(index)) + 0.5;
+      ctx.strokeStyle = color.grid;
       ctx.beginPath();
-      ctx.moveTo(x, priceToY(row.high));
-      ctx.lineTo(x, priceToY(row.low));
+      ctx.moveTo(gx, pad.top);
+      ctx.lineTo(gx, pad.top + fullH);
       ctx.stroke();
-      const yOpen = priceToY(row.open);
-      const yClose = priceToY(row.close);
-      ctx.fillRect(x - candleW / 2, Math.min(yOpen, yClose), candleW, Math.max(1, Math.abs(yClose - yOpen)));
-      const volH = clamp(row.volume / Math.max(...rows.map((item) => item.volume)), 0, 1) * 34;
-      ctx.globalAlpha = 0.35;
-      ctx.fillRect(x - candleW / 2, rect.height - 14 - volH, candleW, volH);
-      ctx.globalAlpha = 1;
+      ctx.fillStyle = color.axis;
+      ctx.fillText(chartDateLabel(row.date, rows[index - labelEvery]?.date), gx, rect.height - pad.bottom / 2);
     });
 
-    drawAverage(ctx, rows, 20, pad, chartW, priceToY, "#e2b84f");
-    drawAverage(ctx, rows, 50, pad, chartW, priceToY, "#72a7ff");
+    // Volume
+    if (hasVolume) {
+      const maxVol = Math.max(...rows.map((row) => row.volume));
+      const base = pad.top + fullH;
+      rows.forEach((row, index) => {
+        const h = row.volume / maxVol * volH;
+        ctx.fillStyle = row.close >= row.open ? color.up : color.down;
+        ctx.globalAlpha = 0.28;
+        ctx.fillRect(x(index) - candleW / 2, base - h, candleW, h);
+      });
+      ctx.globalAlpha = 1;
+    }
 
-    ctx.fillStyle = "#9da894";
-    ctx.font = "12px Inter, sans-serif";
-    ctx.fillText(formatMoney(max), 8, pad.top + 5);
-    ctx.fillText(formatMoney(min), 8, pad.top + chartH);
-    document.getElementById("chart-title").textContent = `${metric.symbol} ${formatMoney(metric.price)}`;
-    document.getElementById("chart-subtitle").textContent = `${metric.sector} | 20D ${formatPct(metric.ret20)} | Vol ${formatPct(metric.vol20)} | Drawdown ${formatPct(metric.drawdown)}`;
+    // Candles
+    rows.forEach((row, index) => {
+      const cx = Math.round(x(index)) + 0.5;
+      ctx.strokeStyle = ctx.fillStyle = row.close >= row.open ? color.up : color.down;
+      ctx.beginPath();
+      ctx.moveTo(cx, y(row.high));
+      ctx.lineTo(cx, y(row.low));
+      ctx.stroke();
+      const top = y(Math.max(row.open, row.close));
+      ctx.fillRect(cx - candleW / 2, top, candleW, Math.max(1, y(Math.min(row.open, row.close)) - top));
+    });
+
+    // Moving averages (computed on full history, then windowed)
+    [[sma20, color.sma20], [sma50, color.sma50]].forEach(([series, stroke]) => {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      let started = false;
+      series.forEach((value, index) => {
+        if (value == null) return;
+        if (!started) ctx.moveTo(x(index), y(value));
+        else ctx.lineTo(x(index), y(value));
+        started = true;
+      });
+      ctx.stroke();
+    });
+    ctx.lineWidth = 1;
+
+    const axisTag = (value, fill, textColor = "#fff") => {
+      const ty = y(value);
+      ctx.fillStyle = fill;
+      ctx.fillRect(pad.left + plotW + 2, ty - 9, pad.right - 4, 18);
+      ctx.fillStyle = textColor;
+      ctx.textAlign = "left";
+      ctx.fillText(formatNumber(value, 2), pad.left + plotW + 8, ty);
+    };
+
+    // Setup levels
+    levels.forEach(([, value, stroke]) => {
+      ctx.strokeStyle = stroke;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(pad.left, Math.round(y(value)) + 0.5);
+      ctx.lineTo(pad.left + plotW, Math.round(y(value)) + 0.5);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      axisTag(value, stroke);
+    });
+
+    // Last price tag
+    const last = rows.at(-1);
+    axisTag(last.close, last.close >= last.open ? color.up : color.down, "#06110a");
+
+    // Crosshair + readout
+    const readout = document.getElementById("chart-readout");
+    const hover = state.chartHover;
+    const hoverIndex = hover && hover.x >= pad.left && hover.x <= pad.left + plotW ? clamp(Math.floor((hover.x - pad.left) / slot), 0, rows.length - 1) : -1;
+    const shown = rows[hoverIndex] || last;
+    const previous = rows[(hoverIndex >= 0 ? hoverIndex : rows.length - 1) - 1];
+    if (hoverIndex >= 0) {
+      ctx.strokeStyle = color.axis;
+      ctx.globalAlpha = 0.6;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(Math.round(x(hoverIndex)) + 0.5, pad.top);
+      ctx.lineTo(Math.round(x(hoverIndex)) + 0.5, pad.top + fullH);
+      if (hover.y >= pad.top && hover.y <= pad.top + priceH) {
+        ctx.moveTo(pad.left, Math.round(hover.y) + 0.5);
+        ctx.lineTo(pad.left + plotW, Math.round(hover.y) + 0.5);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      if (hover.y >= pad.top && hover.y <= pad.top + priceH) axisTag(max - (hover.y - pad.top) / priceH * (max - min), "#2f3846", color.text);
+    }
+    if (readout) {
+      const change = previous ? shown.close / previous.close - 1 : 0;
+      const cls = change >= 0 ? "positive" : "negative";
+      readout.innerHTML = `<span><b>${metric.symbol}</b> ${shown.date}</span><span><b>O</b> ${formatNumber(shown.open, 2)}</span><span><b>H</b> ${formatNumber(shown.high, 2)}</span><span><b>L</b> ${formatNumber(shown.low, 2)}</span><span><b>C</b> ${formatNumber(shown.close, 2)}</span><span class="${cls}">${formatSignedPct(change)}</span>${shown.volume ? `<span><b>Vol</b> ${compactNumber(shown.volume)}</span>` : ""}`;
+    }
+
+    document.getElementById("chart-title").innerHTML = `${metric.symbol} <span class="muted">${formatMoney(metric.price)}</span> <span class="${metric.ret1 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret1)}</span>`;
+    document.getElementById("chart-subtitle").textContent = `${metric.sector} · 20D ${formatSignedPct(metric.ret20)} · Volatility ${formatPct(metric.vol20)} · Drawdown ${formatPct(metric.drawdown)} · ${dataSourceLabel()}`;
     document.getElementById("selected-score").textContent = `Score ${formatNumber(metric.score, 0)}`;
     document.getElementById("selected-confidence").textContent = `Confidence ${formatPct(selectedSetup()?.confidence || 0, 0)}`;
   }
 
-  function drawAverage(ctx, rows, period, pad, chartW, priceToY, color) {
-    if (rows.length < period) return;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    rows.forEach((row, index) => {
-      const local = rows.slice(Math.max(0, index - period + 1), index + 1);
-      const avg = mean(local.map((item) => item.close));
-      const x = pad.left + index / Math.max(rows.length - 1, 1) * chartW;
-      const y = priceToY(avg);
-      if (index === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
+  function compactNumber(value) {
+    return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
   }
 
   if (typeof window !== "undefined") {
