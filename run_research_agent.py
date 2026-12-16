@@ -176,7 +176,7 @@ def persist_research_snapshot(data, symbols, provenance, directory=RESEARCH_SNAP
     }
 
 
-def write_market_bars(data, symbols, path=MARKET_BARS_PATH, limit=320):
+def write_market_bars(data, symbols, path=None, limit=320):
     """Write recent validated OHLCV bars for dashboard display; never research evidence."""
     bars = {}
     for symbol in symbols:
@@ -196,7 +196,10 @@ def write_market_bars(data, symbols, path=MARKET_BARS_PATH, limit=320):
             }
             for index, row in frame.iterrows()
         ]
+    if not bars:
+        return None  # never replace a good display cache with an empty one
     payload = {"schema_version": 1, "created_at": datetime.now(timezone.utc).isoformat(), "is_demo": False, "bars": bars}
+    path = Path(path or MARKET_BARS_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = path.with_suffix(".tmp")
     temporary_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
