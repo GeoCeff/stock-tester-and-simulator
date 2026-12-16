@@ -27,6 +27,7 @@ DEFAULT_UNIVERSE = "AAPL,MSFT,NVDA,AMZN,GOOGL,META,AVGO,TSLA,JPM,BAC,XOM,CVX,LLY
 NEWS_SNAPSHOT_PATH = Path(__file__).resolve().parent / "execution_dashboard" / "data" / "market_research_snapshot.json"
 WATCH_LOCK_PATH = Path(__file__).resolve().parent / "execution_dashboard" / "data" / "research_agent.lock"
 RESEARCH_SNAPSHOT_DIR = Path(__file__).resolve().parent / "execution_dashboard" / "data" / "research_snapshots"
+MARKET_BARS_PATH = Path(__file__).resolve().parent / "execution_dashboard" / "data" / "market_bars.json"
 NEWS_SNAPSHOT_MAX_AGE = timedelta(minutes=30)
 MIN_HISTORY_COVERAGE = 0.90
 MAX_LATEST_BAR_AGE_DAYS = 7
@@ -175,6 +176,34 @@ def persist_research_snapshot(data, symbols, provenance, directory=RESEARCH_SNAP
     }
 
 
+def write_market_bars(data, symbols, path=MARKET_BARS_PATH, limit=320):
+    """Write recent validated OHLCV bars for dashboard display; never research evidence."""
+    bars = {}
+    for symbol in symbols:
+        frame = get_ticker_frame(data, symbol)
+        if not {"Open", "High", "Low", "Close"} <= set(frame.columns):
+            continue  # ponytail: display cache only; never block a research run over it.
+        columns = [column for column in ["Open", "High", "Low", "Close", "Volume"] if column in frame]
+        frame = frame[columns].dropna(subset=["Open", "High", "Low", "Close"]).sort_index().tail(limit)
+        bars[symbol] = [
+            {
+                "date": index.strftime("%Y-%m-%d"),
+                "open": float(row["Open"]),
+                "high": float(row["High"]),
+                "low": float(row["Low"]),
+                "close": float(row["Close"]),
+                "volume": float(row["Volume"]) if "Volume" in row and pd.notna(row["Volume"]) else None,
+            }
+            for index, row in frame.iterrows()
+        ]
+    payload = {"schema_version": 1, "created_at": datetime.now(timezone.utc).isoformat(), "is_demo": False, "bars": bars}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_suffix(".tmp")
+    temporary_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    os.replace(temporary_path, path)
+    return payload
+
+
 def acquire_watch_lock(path=WATCH_LOCK_PATH):
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("a+b")
@@ -297,6 +326,7 @@ def run_once(args):
         print("No newer common completed-session coverage; evidence unchanged.")
         return {"status": "unchanged_data", "data_provenance": provenance}
     provenance = persist_research_snapshot(data, [*universe, BENCHMARK_SYMBOL], provenance)
+    write_market_bars(data, [*universe, BENCHMARK_SYMBOL])
 
     result = run_research_loop(
         data,

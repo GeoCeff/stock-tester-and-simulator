@@ -931,6 +931,7 @@
     selectedStyle: "ALL",
     selectedSetupId: "",
     activeTab: "journal",
+    dataSource: "demo",
     mode: "ALERT_ONLY",
     paused: false,
     orders: [],
@@ -992,10 +993,9 @@
     await loadModelPack();
     await loadResearchAgent();
     await loadResearchSnapshot();
-    state.data = generateSampleData();
+    await loadMarketBars();
     state.analysis = analyze(state.data, state.universe);
     selectBotPick();
-    state.journal.unshift(journalLine("Loaded sample market data", "Data"));
     wireEvents();
     render();
     refreshResearch(true).then(() => render()).catch(() => {});
@@ -1015,9 +1015,9 @@
             state.auditCount = Array.isArray(serverState.audit) ? serverState.audit.length : 0;
             if (Array.isArray(serverState.audit) && serverState.audit.length) {
               state.journal = serverState.audit.slice(-200).reverse().map((event) => ({
-                time: new Date(event.time).toLocaleTimeString(),
+                time: journalTime(event.time),
                 type: event.type || event.source || "Audit",
-                message: event.summary || event.message || JSON.stringify(event).slice(0, 180)
+                message: event.summary || event.message || auditSummary(event)
               }));
             }
           }
@@ -1118,6 +1118,31 @@
     } catch {
       state.researchAgent = null;
     }
+  }
+
+  async function loadMarketBars() {
+    try {
+      const result = await apiGet("/api/market-bars");
+      const rows = result.exists ? Object.entries(result.market.bars).flatMap(([symbol, bars]) => bars.map((bar) => ({
+        symbol, date: bar.date, open: bar.open, high: bar.high, low: bar.low, close: bar.close, adjustedClose: bar.close, volume: Number(bar.volume || 0), sector: sectorForSymbol(symbol)
+      }))) : [];
+      if (rows.length) {
+        state.data = rows;
+        state.dataSource = "research";
+        state.journal.unshift(journalLine(`Loaded real daily bars through ${result.market.latestDate} for ${Object.keys(result.market.bars).length} symbols`, "Data"));
+        return;
+      }
+    } catch {
+      // ponytail: fall through to clearly labelled demo data when the server or bar cache is unavailable.
+    }
+    state.data = generateSampleData();
+    state.dataSource = "demo";
+    state.journal.unshift(journalLine("No real bar cache found: showing simulated DEMO prices. Run run_research_agent.py to load real data.", "Data"));
+  }
+
+  function dataSourceLabel() {
+    if (state.ibkr.connected) return "IBKR synced";
+    return state.dataSource === "research" ? "real daily bars" : "DEMO (simulated)";
   }
 
   async function loadResearchSnapshot() {
@@ -1248,11 +1273,14 @@
       await Promise.all([loadModelPack(), loadResearchAgent()]);
       const local = withCachedNews(buildResearchSnapshot(state.data, state.universe));
       state.researchSnapshot = local;
-      try {
-        const result = await apiPost("/api/research-refresh", { snapshot: local, symbols: state.universe });
-        state.researchSnapshot = result.snapshot || local;
-      } catch {
-        // ponytail: local technical snapshot is enough when server/news is unavailable.
+      // Simulated prices must never be persisted or sent to news/AI review as market context.
+      if (state.dataSource !== "demo" || state.ibkr.connected) {
+        try {
+          const result = await apiPost("/api/research-refresh", { snapshot: local, symbols: state.universe });
+          state.researchSnapshot = result.snapshot || local;
+        } catch {
+          // ponytail: local technical snapshot is enough when server/news is unavailable.
+        }
       }
       state.analysis = analyze(state.data, state.universe);
       selectBotPick();
@@ -1289,6 +1317,12 @@
     document.querySelectorAll(".tab").forEach((button) => {
       button.addEventListener("click", () => {
         state.activeTab = button.dataset.tab;
+        renderBlotter();
+      });
+    });
+    document.querySelectorAll(".tab-group-label").forEach((button) => {
+      button.addEventListener("click", () => {
+        state.activeTab = button.parentElement.querySelector(".tab").dataset.tab;
         renderBlotter();
       });
     });
@@ -1391,7 +1425,10 @@
     document.getElementById("market-regime").textContent = `${state.analysis.regime.regime} ${formatPct(state.analysis.regime.score, 0)}`;
     document.getElementById("account-equity").textContent = formatMoney(ACCOUNT.equity);
     document.getElementById("open-risk").textContent = formatPct(ACCOUNT.equity ? totalOpenRisk() / ACCOUNT.equity : 0);
-    document.getElementById("data-freshness").textContent = state.analysis.latestDate;
+    const freshness = document.getElementById("data-freshness");
+    freshness.textContent = state.dataSource === "demo" && !state.ibkr.connected ? "DEMO" : state.analysis.latestDate;
+    freshness.title = `${dataSourceLabel()} / latest bar ${state.analysis.latestDate}`;
+    freshness.classList.toggle("is-demo", state.dataSource === "demo" && !state.ibkr.connected);
     document.getElementById("pause-bot").textContent = state.paused ? "Resume" : "Pause";
     renderCommandSummary();
     renderDecisionPanel();
@@ -1409,10 +1446,13 @@
   function renderCommandSummary() {
     const banner = document.getElementById("system-banner");
     const fileMode = typeof location !== "undefined" && location.protocol === "file:";
-    banner.textContent = fileMode
-      ? "Offline file mode: open http://127.0.0.1:8787 for IBKR sync, live quotes, and live-order controls."
-      : "";
-    banner.classList.toggle("is-hidden", !fileMode);
+    const demo = state.dataSource === "demo" && !state.ibkr.connected;
+    const messages = [
+      fileMode ? "Offline file mode: open http://127.0.0.1:8787 for IBKR sync, live quotes, and live-order controls." : "",
+      demo ? "DEMO prices: no real bar cache was found, so every price, ranking, and score below is simulated. Run run_research_agent.py or sync IBKR." : ""
+    ].filter(Boolean);
+    banner.textContent = messages.join(" ");
+    banner.classList.toggle("is-hidden", !messages.length);
 
     const evidence = researchEvidence(state.researchAgent);
     document.getElementById("summary-primary-strategy").textContent = `${evidence.strategy} / rules frozen`;
@@ -1442,7 +1482,7 @@
 
     const readiness = ibkrReadiness(setup);
     const quote = state.ibkr.quotes[setup.symbol]?.last || setup.entry;
-    const source = state.ibkr.connected ? "IBKR synced" : "sample/offline data";
+    const source = dataSourceLabel();
     const buyText = `Buy ${setup.shares} shares of ${setup.symbol} near ${formatMoney(setup.entry)}. Stop ${formatMoney(setup.stop)}. Target ${formatMoney(setup.target)}.`;
     status.textContent = `${source} / ${readiness.status}`;
     title.textContent = readiness.ok ? `Bot pick: ${setup.symbol} ${setup.label}` : `No live trade yet: ${setup.symbol} candidate`;
@@ -1526,7 +1566,7 @@
     const readiness = setup ? ibkrReadiness(setup) : { ok: false, reason: "select setup" };
     const kill = killSwitchReasons();
     workflowCard("step-universe", "1. Choose stocks", state.universe.length ? `${state.universe.length} symbols` : "add symbols", state.universe.length ? "pass" : "warn");
-    workflowCard("step-data", "2. Load data", state.ibkr.connected ? "IBKR synced" : state.data.length ? "sample data" : "needs data", state.ibkr.connected ? "pass" : "warn");
+    workflowCard("step-data", "2. Load data", state.data.length ? dataSourceLabel() : "needs data", state.ibkr.connected || state.dataSource === "research" ? "pass" : "warn");
     workflowCard("step-review", "3. Review setup", setup ? `${setup.symbol} ${setup.label}` : "select trade", setup ? "pass" : "warn");
     workflowCard("step-risk", "4. Risk gates", kill[0] || readiness.reason, readiness.ok && !kill.length ? "pass" : "warn");
     workflowCard("step-execute", "5. Execute", executionModeLabel(), state.mode === "ALERT_ONLY" ? "warn" : "pass");
@@ -2389,6 +2429,11 @@
 
   function renderBlotter() {
     document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("is-active", tab.dataset.tab === state.activeTab));
+    document.querySelectorAll(".tab-group").forEach((group) => {
+      const open = Boolean(group.querySelector(`.tab[data-tab="${state.activeTab}"]`));
+      group.classList.toggle("is-open", open);
+      group.querySelector(".tab-group-label")?.setAttribute("aria-expanded", String(open));
+    });
     const target = document.getElementById("blotter-content");
     if (state.activeTab === "orders") {
       target.innerHTML = state.orders.length ? table(["Time", "Symbol", "Style", "Shares", "Entry", "Fees", "Stop", "Status"], state.orders.map((order) => [
@@ -2726,8 +2771,21 @@
     renderBlotter();
   }
 
+  function journalTime(value = Date.now()) {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function auditSummary(event) {
+    return Object.entries(event)
+      .filter(([key, value]) => !["time", "type"].includes(key) && value !== "" && value !== null && value !== undefined)
+      .map(([key, value]) => `${key.replace(/([A-Z])/g, " $1").replace(/_/g, " ").toLowerCase()}: ${typeof value === "object" ? JSON.stringify(value) : value}`)
+      .join(" · ")
+      .slice(0, 220);
+  }
+
   function journalLine(message, type) {
-    const item = { time: new Date().toLocaleTimeString(), type, message };
+    const item = { time: journalTime(), type, message };
     if (typeof fetch !== "undefined") {
       fetch(`${API_BASE}/api/audit`, {
         method: "POST",

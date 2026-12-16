@@ -123,6 +123,24 @@ function readJsonFile(filePath, fallback = null) {
   }
 }
 
+const MARKET_BARS_FILE = path.join(DATA_DIR, "market_bars.json");
+
+// Display-only bars written by run_research_agent.py after real-data validation; never order evidence.
+function validMarketBars(stored) {
+  if (!stored || stored.is_demo !== false || !stored.bars || typeof stored.bars !== "object") return null;
+  const bars = {};
+  Object.entries(stored.bars).forEach(([symbol, rows]) => {
+    if (!/^[A-Z][A-Z0-9.\-]{0,9}$/.test(symbol) || !Array.isArray(rows)) return;
+    const clean = rows.filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(String(row?.date))
+      && [row.open, row.high, row.low, row.close].every((value) => Number.isFinite(value) && value > 0)
+      && (row.volume === null || (Number.isFinite(row.volume) && row.volume >= 0)));
+    if (clean.length) bars[symbol] = clean;
+  });
+  if (!Object.keys(bars).length) return null;
+  const dates = Object.values(bars).map((rows) => rows.at(-1).date).sort();
+  return { createdAt: stored.created_at || "", latestDate: dates.at(-1), bars };
+}
+
 function writeJsonFile(filePath, value) {
   fs.writeFileSync(filePath, JSON.stringify(value, null, 2));
 }
@@ -987,6 +1005,10 @@ async function handleApi(req, res, url) {
     const validation = stored ? validateResearchAgent(stored) : { ok: false, error: "research agent result not found" };
     return send(res, 200, { ok: true, exists: validation.ok, result: validation.ok ? stored : null, error: stored && !validation.ok ? validation.error : undefined });
   }
+  if (url.pathname === "/api/market-bars" && req.method === "GET") {
+    const market = validMarketBars(readJsonFile(MARKET_BARS_FILE, null));
+    return send(res, 200, { ok: true, exists: Boolean(market), market });
+  }
   if (url.pathname === "/api/execution-history" && req.method === "GET") {
     return send(res, 200, { ok: true, ...executionHistory() });
   }
@@ -1180,4 +1202,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { NEWS_TERMS, validateLocalRequest, validateLiveOrders, validateAutoOrder, acquireLiveOrderLock, releaseLiveOrderLock, validateModelPack, validateResearchAgent, validateResearchOrder, ibkrNetLiquidation, validateBrokerRisk, validateResearchContract, canonicalResearchOrders, validateIbkrOrderAcknowledgement, parseRssItems, filterRelevantNews, newsSentiment, mergeNews, conservativeAiAction, agentNewsSnapshot, executionHistory, ibkrDiagnosis, ibkrStatusConnected };
+module.exports = { NEWS_TERMS, validateLocalRequest, validateLiveOrders, validateAutoOrder, acquireLiveOrderLock, releaseLiveOrderLock, validateModelPack, validateResearchAgent, validateResearchOrder, ibkrNetLiquidation, validateBrokerRisk, validateResearchContract, canonicalResearchOrders, validateIbkrOrderAcknowledgement, parseRssItems, filterRelevantNews, newsSentiment, mergeNews, conservativeAiAction, agentNewsSnapshot, executionHistory, ibkrDiagnosis, ibkrStatusConnected, validMarketBars };

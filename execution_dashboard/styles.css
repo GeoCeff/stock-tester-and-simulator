@@ -1781,14 +1781,23 @@ button:active:not(:disabled) {
   background: rgba(5, 10, 18, .42);
 }
 
-.tab-group > span {
-  padding: 0 6px;
-  color: #70839d;
-  font-size: 9px;
+.tab-group-label {
+  border-color: transparent;
+  background: transparent;
+  padding: 0 8px;
+  color: #8195b0;
+  font-size: 10px;
   font-weight: 900;
   letter-spacing: .08em;
   text-transform: uppercase;
 }
+
+.tab-group-label:hover { color: var(--text); }
+.tab-group.is-open .tab-group-label { color: var(--cyan); }
+.tab-group:not(.is-open) .tab { display: none; }
+.tab-group.is-open { border-color: rgba(91, 214, 231, .28); }
+
+.metric strong.is-demo { color: var(--amber); }
 
 .tab {
   border-color: transparent;

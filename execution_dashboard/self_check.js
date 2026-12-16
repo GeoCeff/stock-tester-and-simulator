@@ -2,7 +2,7 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const app = require("./app.js");
-const { NEWS_TERMS, validateLocalRequest, validateLiveOrders, validateAutoOrder, acquireLiveOrderLock, releaseLiveOrderLock, validateModelPack, validateResearchAgent, validateResearchOrder, ibkrNetLiquidation, validateBrokerRisk, validateResearchContract, canonicalResearchOrders, validateIbkrOrderAcknowledgement, parseRssItems, filterRelevantNews, mergeNews, conservativeAiAction, agentNewsSnapshot, ibkrDiagnosis, ibkrStatusConnected } = require("./server.js");
+const { NEWS_TERMS, validateLocalRequest, validateLiveOrders, validateAutoOrder, acquireLiveOrderLock, releaseLiveOrderLock, validateModelPack, validateResearchAgent, validateResearchOrder, ibkrNetLiquidation, validateBrokerRisk, validateResearchContract, canonicalResearchOrders, validateIbkrOrderAcknowledgement, parseRssItems, filterRelevantNews, mergeNews, conservativeAiAction, agentNewsSnapshot, ibkrDiagnosis, ibkrStatusConnected, validMarketBars } = require("./server.js");
 
 const rows = app.generateSampleData(new Date("2026-06-19"), 260);
 const analysis = app.analyze(rows);
@@ -288,5 +288,14 @@ assert(!dashboardHtml.includes('data-tab="optimizer"') && !dashboardJs.includes(
 assert(dashboardJs.includes('location.protocol === "file:"') && dashboardJs.includes("location.replace(API_BASE)"), "direct file launches should recover into the local server");
 assert(!launcher.includes("8501"), "the unified launcher must not start the retired Streamlit UI");
 assert.equal((launcher.match(/Start-Process "http:/g) || []).length, 1, "the unified launcher should open one browser application");
+
+const realBars = validMarketBars({ is_demo: false, created_at: "2026-12-17T00:00:00Z", bars: {
+  AAPL: [{ date: "2026-12-14", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }, { date: "bad", open: 1, high: 1, low: 1, close: 1, volume: 1 }, { date: "2026-12-15", open: 1, high: 2, low: 0.5, close: -1, volume: 1 }],
+  "../x": [{ date: "2026-12-15", open: 1, high: 1, low: 1, close: 1, volume: 1 }]
+} });
+assert.deepEqual(Object.keys(realBars.bars), ["AAPL"], "market bars must reject unsafe symbol names");
+assert.equal(realBars.bars.AAPL.length, 1, "market bars must drop malformed dates and non-positive prices");
+assert.equal(realBars.latestDate, "2026-12-14");
+assert.equal(validMarketBars({ is_demo: true, bars: realBars.bars }), null, "demo bars must never be served as real market data");
 
 console.log("self-check passed");

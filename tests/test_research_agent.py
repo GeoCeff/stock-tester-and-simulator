@@ -1688,3 +1688,19 @@ def test_paper_plan_identity_changes_with_execution_engine(monkeypatch):
     monkeypatch.setattr(research_agent, "_bracket_exit", changed_bracket_exit)
 
     assert research_agent._paper_plan_id(row, 10) != original
+
+
+def test_write_market_bars_keeps_recent_ohlcv_for_display(tmp_path):
+    import run_research_agent as runner
+
+    index = pd.date_range("2026-01-01", periods=5, freq="B")
+    columns = pd.MultiIndex.from_product([["Open", "High", "Low", "Close", "Volume"], ["AAA"]])
+    values = [[10 + day, 11 + day, 9 + day, 10.5 + day, 1000 * (day + 1)] for day in range(5)]
+    data = pd.DataFrame(values, index=index, columns=columns)
+
+    payload = runner.write_market_bars(data, ["AAA"], path=tmp_path / "bars.json", limit=3)
+
+    stored = json.loads((tmp_path / "bars.json").read_text(encoding="utf-8"))
+    assert stored == payload and stored["is_demo"] is False
+    assert [bar["date"] for bar in stored["bars"]["AAA"]] == ["2026-01-05", "2026-01-06", "2026-01-07"]
+    assert stored["bars"]["AAA"][-1] == {"date": "2026-01-07", "open": 14.0, "high": 15.0, "low": 13.0, "close": 14.5, "volume": 5000.0}
