@@ -3,6 +3,8 @@
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.StockAnalyzer = api;
 })(this, function () {
+  // Headlines, AI text and IBKR fields are untrusted: escape everything interpolated into innerHTML.
+  const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
   const BENCHMARKS = new Set(["SPY", "QQQ", "XLK", "XLF", "XLE", "XLV"]);
   const STYLE_LABELS = {
     DAY_TRADE: "Day trade",
@@ -1584,7 +1586,7 @@
   }
 
   function decisionKpi(label, value) {
-    return `<span><small>${label}</small><strong>${value}</strong></span>`;
+    return `<span><small>${esc(label)}</small><strong>${esc(value)}</strong></span>`;
   }
 
   function decisionActionText(setup, readiness) {
@@ -1607,7 +1609,7 @@
     const node = document.getElementById(id);
     if (!node) return;
     node.className = status || "";
-    node.innerHTML = `<span>${label}</span><strong>${value}</strong>`;
+    node.innerHTML = `<span>${esc(label)}</span><strong>${esc(value)}</strong>`;
   }
 
   function renderWorkflow() {
@@ -1635,7 +1637,7 @@
     const options = state.ibkr.accounts.map((account) => {
       const id = account.id || account.accountId || account.accountID || account.acctId || account.account || "";
       const label = account.accountTitle || account.displayName || account.alias || id;
-      return `<option value="${id}">${label}</option>`;
+      return `<option value="${esc(id)}">${esc(label)}</option>`;
     }).join("");
     select.innerHTML = `<option value="">${state.ibkr.accounts.length ? "Select account" : "Not synced"}</option>${options}`;
     select.value = current;
@@ -1871,14 +1873,6 @@
     const num = x.reduce((sum, value, index) => sum + (value - mx) * (y[index] - my), 0);
     const den = Math.sqrt(x.reduce((sum, value) => sum + (value - mx) ** 2, 0) * y.reduce((sum, value) => sum + (value - my) ** 2, 0));
     return den ? num / den : 0;
-  }
-
-  function realizedReturnFor(metric, horizon) {
-    const rows = metric.rows;
-    if (rows.length <= horizon + 1) return 0;
-    const start = rows[rows.length - 1 - horizon].adjustedClose;
-    const end = rows[rows.length - 1].adjustedClose;
-    return start ? end / start - 1 : 0;
   }
 
   function replaySetups() {
@@ -2289,7 +2283,7 @@
         ${kv("Quote", quoteText)}
         ${kv("Readiness", readiness.reason)}
       </div>
-      ${readiness.reasons.length ? `<div class="reason-list">${readiness.reasons.map((reason) => `<span>${reason}</span>`).join("")}</div>` : ""}
+      ${readiness.reasons.length ? `<div class="reason-list">${readiness.reasons.map((reason) => `<span>${esc(reason)}</span>`).join("")}</div>` : ""}
       <details class="ticket-details">
         <summary>Gate results</summary>
         <div class="gate-list">
@@ -2467,7 +2461,7 @@
   }
 
   function kv(label, value) {
-    return `<div class="kv"><span>${label}</span><strong>${value}</strong></div>`;
+    return `<div class="kv"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
   }
 
   function labelize(value) {
@@ -2717,8 +2711,8 @@
     return `
       <div class="analysis-table-wrap">
         <table>
-          <thead><tr>${headers.map((header) => `<th>${header}</th>`).join("")}</tr></thead>
-          <tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody>
+          <thead><tr>${headers.map((header) => `<th>${esc(header)}</th>`).join("")}</tr></thead>
+          <tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
         </table>
       </div>
     `;
@@ -3430,10 +3424,10 @@
     if (readout) {
       const change = previous ? shown.close / previous.close - 1 : 0;
       const cls = change >= 0 ? "positive" : "negative";
-      readout.innerHTML = `<span><b>${metric.symbol}</b> ${shown.date}</span><span><b>O</b> ${formatNumber(shown.open, 2)}</span><span><b>H</b> ${formatNumber(shown.high, 2)}</span><span><b>L</b> ${formatNumber(shown.low, 2)}</span><span><b>C</b> ${formatNumber(shown.close, 2)}</span><span class="${cls}">${formatSignedPct(change)}</span>${shown.volume ? `<span><b>Vol</b> ${compactNumber(shown.volume)}</span>` : ""}`;
+      readout.innerHTML = `<span><b>${esc(metric.symbol)}</b> ${shown.date}</span><span><b>O</b> ${formatNumber(shown.open, 2)}</span><span><b>H</b> ${formatNumber(shown.high, 2)}</span><span><b>L</b> ${formatNumber(shown.low, 2)}</span><span><b>C</b> ${formatNumber(shown.close, 2)}</span><span class="${cls}">${formatSignedPct(change)}</span>${shown.volume ? `<span><b>Vol</b> ${compactNumber(shown.volume)}</span>` : ""}`;
     }
 
-    document.getElementById("chart-title").innerHTML = `${metric.symbol} <span class="muted">${formatMoney(metric.price)}</span> <span class="${metric.ret1 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret1)}</span>`;
+    document.getElementById("chart-title").innerHTML = `${esc(metric.symbol)} <span class="muted">${formatMoney(metric.price)}</span> <span class="${metric.ret1 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret1)}</span>`;
     document.getElementById("chart-subtitle").textContent = `${metric.sector} · 20D ${formatSignedPct(metric.ret20)} · Volatility ${formatPct(metric.vol20)} · Drawdown ${formatPct(metric.drawdown)} · ${dataSourceLabel()}`;
     document.getElementById("selected-score").textContent = `Score ${formatNumber(metric.score, 0)}`;
     document.getElementById("selected-confidence").textContent = `Confidence ${formatPct(selectedSetup()?.confidence || 0, 0)}`;

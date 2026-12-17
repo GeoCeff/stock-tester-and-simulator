@@ -493,31 +493,3 @@ class BollingerBandsStrategy(Strategy):
 
         signal = signal.shift(1).fillna(0)
         return signal
-
-
-def buy_hold_equity(close, initial_equity=100):
-    """
-    Compute buy-and-hold equity curve for comparison.
-
-    Parameters:
-    -----------
-    close : pd.Series
-        Close price series.
-    initial_equity : float
-        Starting equity.
-
-    Returns:
-    --------
-    pd.Series
-        Equity curve (starting at initial_equity).
-    """
-    close = pd.to_numeric(close, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
-    if close.empty or initial_equity <= 0:
-        return pd.Series(dtype=float)
-
-    first_price = close.iloc[0]
-    if first_price <= 0 or pd.isna(first_price):
-        return pd.Series(initial_equity, index=close.index, dtype=float)
-
-    normalized = close / first_price
-    return initial_equity * normalized

@@ -1,7 +1,7 @@
 Set-Location -LiteralPath $PSScriptRoot
 $existing = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8787 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($existing) {
-  Write-Host "Dashboard already running at http://127.0.0.1:8787 (PID $($existing.OwningProcess)). Stop it first with stop_dashboard.ps1."
+  Write-Host "Dashboard already running at http://127.0.0.1:8787 (PID $($existing.OwningProcess)). Stop it first with ..\stop_all.ps1."
   return
 }
 if (!$env:OPENAI_API_KEY) {

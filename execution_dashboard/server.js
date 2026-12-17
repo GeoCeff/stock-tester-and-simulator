@@ -844,7 +844,8 @@ function ibkrRequest(method, endpoint, body) {
       port: target.port || 443,
       path: `${target.pathname}${target.search}`,
       method,
-      rejectUnauthorized: false,
+      // The local Client Portal Gateway uses a self-signed cert; any other host must present a valid one.
+      rejectUnauthorized: !["localhost", "127.0.0.1", "::1", "[::1]"].includes(target.hostname),
       headers: {
         "host": "api.ibkr.com",
         "user-agent": "StockPerformanceAnalyzer/1.0",

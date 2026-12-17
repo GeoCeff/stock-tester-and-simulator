@@ -70,35 +70,6 @@ def rsi(close, period=14):
         return pd.Series(dtype=float)
 
 
-def macd(close):
-    """
-    Calculate MACD with proper error handling.
-
-    Args:
-        close: pandas Series of closing prices
-
-    Returns:
-        tuple: (macd_line, signal) or (None, None) if insufficient data
-    """
-    try:
-        if not isinstance(close, pd.Series):
-            raise ValueError("Close must be a pandas Series")
-
-        close = pd.to_numeric(close, errors="coerce")
-
-        ema12 = close.ewm(span=12).mean()
-        ema26 = close.ewm(span=26).mean()
-
-        macd_line = ema12 - ema26
-        signal = macd_line.ewm(span=9).mean()
-
-        return macd_line, signal
-
-    except Exception as e:
-        print(f"Error calculating MACD: {e}")
-        return None, None
-
-
 def bollinger(close, period=20, std_dev=2):
     """
     Calculate Bollinger Bands with proper error handling.

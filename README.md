@@ -59,8 +59,8 @@ Keyboard: `/` focuses the symbol filter, and `↑`/`↓` step through symbols.
 ## Safety gates
 
 Every research, paper-evidence, news, and broker gate is specified in
-[docs/SAFETY_GATES.md](docs/SAFETY_GATES.md). Live-mode setup is covered in
-[execution_dashboard/README.md](execution_dashboard/README.md).
+[docs/SAFETY_GATES.md](docs/SAFETY_GATES.md). Live, full-auto and AI modes are covered in
+[execution_dashboard/README.md](execution_dashboard/README.md). Security model: [SECURITY.md](SECURITY.md).
 
 ## Checks
 
@@ -77,7 +77,7 @@ CI runs both on every push (`.github/workflows/test.yml`).
 - `run_research_agent.py`: the bounded walk-forward research run and daily repeat mode
 - `execution_dashboard/`: the Stock Lab UI (`index.html`, `styles.css`, `app.js`), the local API and IBKR bridge (`server.js`), and the self-check
 - `tests/`: the Python test suite
-- `docs/`: the revamp plan, safety gates, and research log
+- `docs/`: safety gate specification and research log
 - `PRODUCT.md`, `DESIGN.md`: product truth and the UI design system
 
 ## License
