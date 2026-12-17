@@ -8,7 +8,10 @@ dashboard from a broker." Familiar layout and controls, calm density, numbers fi
 A solo operator: a short morning check-in, and long sessions during the US session, which is
 night locally. Dark theme, low-glare neutrals.
 
-## Tokens (`execution_dashboard/styles.css` `:root`)
+## Colors
+Tokens live in `execution_dashboard/styles.css` `:root`; `-soft` variants (`--accent-soft`,
+`--up-soft`, `--down-soft`, `--warn-soft`) are the same hue at 12–14% alpha for fills.
+
 | Role | Token | Value |
 |---|---|---|
 | Page / panel / raised / hover | `--bg` `--panel` `--raised` `--hover` | `#0b0e13` `#11151c` `#171c25` `#1d2330` |
@@ -18,9 +21,19 @@ night locally. Dark theme, low-glare neutrals.
 | Up / down / warning | `--up` `--down` `--warn` | `#22c55e` `#f05252` `#f5a524` |
 | Chart series | `--chart-sma20` `--chart-sma50` `--chart-entry` | `#f5a524` `#a78bfa` `#3b82f6` |
 
-Type: the system UI stack (Segoe UI Variable on Windows), `tabular-nums` everywhere, scale
-11/12/13/15/18/22px. Mono (Cascadia/Consolas) only for order plans and editable symbol lists.
-Radii: 8px panels, 5px controls. Elevation comes from borders, not shadows.
+## Typography
+The system UI stack (`--font`, Segoe UI Variable on Windows), `tabular-nums` everywhere, scale
+`--fs-xs`…`--fs-2xl` = 11/12/13/15/18/22px. Mono (`--mono`, Cascadia/Consolas) only for order
+plans and editable symbol lists.
+
+## Components
+Radii: 8px panels (`--r-panel`), 5px controls (`--r-ctl`). Elevation comes from borders, not shadows.
+- Buttons: 30px tall, `--raised` fill. Variants `.primary-button` (accent), `.danger-button`
+  (red tint), `.ghost-button` (transparent); `.segmented` for range/mode toggles.
+- Inputs: `--bg` fill, accent border plus a 3px `--accent-soft` ring on focus.
+- `.status-badge` / `.mini-badge`: uppercase 10px, tinted `pass` / `reduce` / `reject`.
+- `.panel` + `.panel-header`: the unit of the desk; tables sit in `.table-wrap`.
+- `.pill` for neutral metadata; `.gate-row` for safety-gate checks.
 
 ## Layout
 Sticky header (brand, nav tabs, mode, actions, Pause in danger red) → account strip → quote

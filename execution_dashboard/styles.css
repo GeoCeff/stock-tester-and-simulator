@@ -439,8 +439,7 @@ select { cursor: pointer; }
 .style-filter.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
 
 /* Tables */
-.table-wrap { overflow: auto; }
-.table-wrap { overscroll-behavior: contain; }
+.table-wrap { overflow: auto; overscroll-behavior: contain; }
 
 table { width: 100%; border-collapse: collapse; }
 th,
