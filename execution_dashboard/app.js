@@ -12,6 +12,79 @@
     SWING_5D: "Swing 5D",
     SWING_20D: "Swing 20D"
   };
+  // Watchlist columns: value(metric, ranks) feeds both the cell and sorting.
+  const WATCH_COLUMNS = [
+    { key: "price", label: "Last", num: true, title: "Last daily close", value: (m) => m.price, cell: (v) => formatPrice(v) },
+    { key: "ret1", label: "Chg %", num: true, tone: true, title: "Change from the previous close", value: (m) => m.ret1, cell: (v) => formatSignedPct(v) },
+    { key: "ret5", label: "5D %", num: true, tone: true, title: "Return over the last 5 trading days", value: (m) => m.ret5, cell: (v) => formatSignedPct(v) },
+    { key: "ret20", label: "20D %", num: true, tone: true, title: "Return over the last 20 trading days (about a month)", value: (m) => m.ret20, cell: (v) => formatSignedPct(v) },
+    { key: "ret60", label: "60D %", num: true, tone: true, title: "Return over the last 60 trading days (about a quarter)", value: (m) => m.ret60, cell: (v) => formatSignedPct(v) },
+    { key: "relative20", label: "vs SPY", num: true, tone: true, title: "20-day return minus the S&P 500 (SPY) 20-day return: positive means it beat the market", value: (m) => m.relative20, cell: (v) => formatSignedPct(v) },
+    { key: "vol20", label: "Volatility", num: true, title: "Annualised volatility of daily returns over 20 days: higher means bigger daily swings", value: (m) => m.vol20, cell: (v) => formatPct(v, 0) },
+    { key: "liquidity", label: "Avg $ Vol", num: true, title: "Average dollars traded per day over 20 days: higher is easier to fill", value: (m) => m.liquidity, cell: (v) => compactNumber(v) },
+    { key: "trend", label: "Trend", num: true, title: "Trend score 0–100 from price vs its 50- and 200-day averages", value: (m) => m.trend * 100, cell: (v) => formatNumber(v, 0) },
+    { key: "sector", label: "Sector", title: "Sector", value: (m) => m.sector, cell: (v) => esc(v) },
+    { key: "score", label: "Score", num: true, title: "Model score 0–100: a ranking of the expected edge, not a probability", value: (m) => m.score, cell: (v) => formatNumber(v, 0) },
+    { key: "myRank", label: "My Rank", num: true, title: "Your own ranking from the factors in Rank by (0–100)", value: (m, ranks) => ranks.get(m.symbol), cell: (v) => Number.isFinite(v) ? formatNumber(v, 0) : "\u2014" },
+    { key: "setup", label: "Setup", title: "Best setup for the selected holding period: PASS, REDUCE (smaller size) or REJECT", value: (m) => ({ PASS: 3, REDUCE: 2, REJECT: 1 })[watchlistSetup(m.symbol)?.status] || 0 }
+  ];
+  const DEFAULT_COLUMNS = ["price", "ret1", "ret20", "score", "setup"];
+  // MultiSort-style factors: dir 1 = higher is better, -1 = lower is better; weight 0 = off, 1-3 = ! !! !!!.
+  const RANK_FACTORS = [
+    { key: "ret5", label: "5-day return", dir: 1, weight: 0 },
+    { key: "ret20", label: "20-day return", dir: 1, weight: 2 },
+    { key: "ret60", label: "60-day return", dir: 1, weight: 1 },
+    { key: "relative20", label: "Beat SPY (20D)", dir: 1, weight: 2 },
+    { key: "trend", label: "Trend", dir: 1, weight: 2 },
+    { key: "vol20", label: "Volatility", dir: -1, weight: 1 },
+    { key: "liquidity", label: "Dollar volume", dir: 1, weight: 1 },
+    { key: "drawdown", label: "1Y drawdown size", dir: -1, weight: 0, abs: true },
+    { key: "score", label: "Model score", dir: 1, weight: 0 }
+  ];
+  const LAYOUTS = [
+    { key: "trading", label: "Trading", note: "Watchlist, chart and order ticket side by side; orders panel open.", columns: ["price", "ret1", "ret20", "score", "setup"], dock: true },
+    { key: "charting", label: "Charting", note: "Narrow watchlist and a wide chart; orders panel folded.", columns: ["price", "ret1", "setup"], dock: false },
+    { key: "screening", label: "Screening", note: "Wide watchlist with research columns and My Rank; orders panel folded.", columns: ["price", "ret5", "ret20", "ret60", "relative20", "vol20", "liquidity", "myRank", "setup"], dock: false }
+  ];
+  const WINDOWS = ["watchlist", "chart", "ticket"];
+  const CHART_LAYERS = [["sma20", "SMA 20"], ["sma50", "SMA 50"], ["volume", "Volume"], ["levels", "Entry / stop / target"]];
+  const defaultUi = () => ({
+    columns: [...DEFAULT_COLUMNS],
+    rank: Object.fromEntries(RANK_FACTORS.map((f) => [f.key, { dir: f.dir, weight: f.weight }])),
+    indicators: { sma20: true, sma50: true, volume: true, levels: true },
+    textSize: "M",
+    density: "comfortable",
+    layout: "trading",
+    maximized: ""
+  });
+
+  // Percentile of each factor across the watchlist, flipped when lower is better, then weight-averaged.
+  function myRanks(metrics, rank) {
+    const active = RANK_FACTORS.filter((f) => rank[f.key]?.weight > 0);
+    const ranks = new Map();
+    if (!active.length || metrics.length < 2) return ranks;
+    const pct = {};
+    // ponytail: drawdown is stored negative; abs ranks its size so "lower is better" means shallower.
+    const read = (f, m) => (f.abs ? Math.abs(Number(m[f.key]) || 0) : Number(m[f.key]) || 0);
+    active.forEach((f) => {
+      const sorted = metrics.map((m) => read(f, m)).sort((a, b) => a - b);
+      pct[f.key] = (v) => {
+        const below = sorted.filter((x) => x < v).length;
+        const equal = sorted.filter((x) => x === v).length;
+        return (below + (equal - 1) / 2) / (sorted.length - 1);
+      };
+    });
+    const total = active.reduce((sum, f) => sum + rank[f.key].weight, 0);
+    metrics.forEach((m) => {
+      const value = active.reduce((sum, f) => {
+        const p = pct[f.key](read(f, m));
+        return sum + rank[f.key].weight * (rank[f.key].dir === -1 ? 1 - p : p);
+      }, 0);
+      ranks.set(m.symbol, (value / total) * 100);
+    });
+    return ranks;
+  }
+
   const STYLE_SHORT = { DAY_TRADE: "Day", OVERNIGHT_1D: "1D", SWING_5D: "5D", SWING_20D: "20D" };
   const STYLE_CONFIG = {
     DAY_TRADE: { horizon: 1, riskPct: 0.0025, stopAtr: 0.7, targetR: 1.4, minProb: 0.53, flatten: true },
@@ -900,6 +973,7 @@
     dataSource: "demo",
     chartRange: 66,
     rankSort: { key: "score", dir: "desc" },
+    ui: defaultUi(),
     mode: "ALERT_ONLY",
     paused: false,
     orders: [],
@@ -981,6 +1055,7 @@
       state.closedTrades = Array.isArray(saved.closedTrades) ? saved.closedTrades : [];
       state.journal = state.journal.length ? state.journal : Array.isArray(saved.journal) ? saved.journal.slice(0, 200) : [];
       state.eventBlocklist = Array.isArray(saved.eventBlocklist) ? saved.eventBlocklist : [];
+      state.ui = sanitizeUi(saved.ui);
       if (saved.account) Object.assign(ACCOUNT, saved.account);
       // ponytail: migrate state saved before broker integration was removed.
       ACCOUNT.commissionPlan = ACCOUNT.commissionPlan === "ZERO" || ACCOUNT.commissionPlan === "IBKR_LITE" ? "ZERO" : "PER_SHARE";
@@ -988,6 +1063,24 @@
     } catch {
       // ponytail: local persistence is convenience only; corrupted state falls back to defaults.
     }
+  }
+
+  // Saved display preferences are untrusted input: keep only known keys and values.
+  function sanitizeUi(saved) {
+    const ui = defaultUi();
+    if (!saved || typeof saved !== "object") return ui;
+    const known = new Set(WATCH_COLUMNS.map((c) => c.key));
+    if (Array.isArray(saved.columns)) ui.columns = saved.columns.filter((key) => known.has(key));
+    RANK_FACTORS.forEach((f) => {
+      const item = saved.rank?.[f.key];
+      if (item) ui.rank[f.key] = { dir: item.dir === -1 ? -1 : 1, weight: [0, 1, 2, 3].includes(item.weight) ? item.weight : f.weight };
+    });
+    CHART_LAYERS.forEach(([key]) => { if (typeof saved.indicators?.[key] === "boolean") ui.indicators[key] = saved.indicators[key]; });
+    if (["S", "M", "L"].includes(saved.textSize)) ui.textSize = saved.textSize;
+    if (["comfortable", "compact"].includes(saved.density)) ui.density = saved.density;
+    if (LAYOUTS.some((l) => l.key === saved.layout)) ui.layout = saved.layout;
+    if (WINDOWS.includes(saved.maximized)) ui.maximized = saved.maximized;
+    return ui;
   }
 
   function saveState() {
@@ -999,7 +1092,8 @@
       closedTrades: state.closedTrades.slice(0, 500),
       journal: state.journal.slice(0, 200),
       modelVersion: MODEL_VERSION,
-      eventBlocklist: state.eventBlocklist
+      eventBlocklist: state.eventBlocklist,
+      ui: state.ui
     };
     state.lastStateSave = new Date().toLocaleTimeString();
     try {
@@ -1288,13 +1382,51 @@
       const first = document.querySelector("#watchlist-body tr[data-symbol]");
       if (event.key === "Enter" && first) selectSymbol(first.dataset.symbol);
     });
-    document.querySelectorAll(".sortable th button").forEach((button) => {
-      button.addEventListener("click", () => {
-        const key = button.dataset.sort;
-        state.rankSort = { key, dir: state.rankSort.key === key && state.rankSort.dir === "desc" ? "asc" : key === "symbol" ? "asc" : "desc" };
-        renderWatchlist();
-      });
+    document.getElementById("watchlist-head").addEventListener("click", (event) => {
+      const key = event.target.closest("button[data-sort]")?.dataset.sort;
+      if (!key) return;
+      state.rankSort = { key, dir: state.rankSort.key === key && state.rankSort.dir === "desc" ? "asc" : key === "symbol" || key === "sector" ? "asc" : "desc" };
+      renderWatchlist();
     });
+    document.getElementById("columns-list").addEventListener("change", (event) => {
+      const key = event.target.dataset.column;
+      if (key) changeUi((ui) => { ui.columns = WATCH_COLUMNS.map((c) => c.key).filter((k) => k === key ? event.target.checked : ui.columns.includes(k)); });
+    });
+    document.getElementById("columns-reset").addEventListener("click", () => changeUi((ui) => { ui.columns = [...DEFAULT_COLUMNS]; }));
+    document.getElementById("indicators-list").addEventListener("change", (event) => {
+      const key = event.target.dataset.layer;
+      if (key) changeUi((ui) => { ui.indicators[key] = event.target.checked; }, { chart: true });
+    });
+    document.getElementById("rank-factors").addEventListener("click", (event) => {
+      const flip = event.target.closest("[data-rank-dir]")?.dataset.rankDir;
+      const weight = event.target.closest("[data-rank-weight]")?.dataset.rankWeight;
+      if (flip) changeUi((ui) => { ui.rank[flip].dir *= -1; });
+      if (weight) {
+        const [key, w] = weight.split(":");
+        changeUi((ui) => { ui.rank[key].weight = Number(w); });
+      }
+    });
+    document.getElementById("rank-reset").addEventListener("click", () => changeUi((ui) => { ui.rank = defaultUi().rank; }));
+    document.getElementById("rank-apply").addEventListener("click", () => {
+      state.rankSort = { key: "myRank", dir: "desc" };
+      changeUi((ui) => { if (!ui.columns.includes("myRank")) ui.columns = WATCH_COLUMNS.map((c) => c.key).filter((k) => k === "myRank" || ui.columns.includes(k)); });
+      document.getElementById("rank-popover").hidePopover?.();
+    });
+    document.querySelectorAll("[data-text-size]").forEach((b) => b.addEventListener("click", () => changeUi((ui) => { ui.textSize = b.dataset.textSize; }, { chart: true })));
+    document.querySelectorAll("[data-density]").forEach((b) => b.addEventListener("click", () => changeUi((ui) => { ui.density = b.dataset.density; }, { chart: true })));
+    document.querySelectorAll("[data-win-max]").forEach((b) => b.addEventListener("click", () =>
+      changeUi((ui) => { ui.maximized = ui.maximized === b.dataset.winMax ? "" : b.dataset.winMax; })));
+    document.getElementById("layout-list").addEventListener("click", (event) => {
+      const key = event.target.closest("[data-layout]")?.dataset.layout;
+      const layout = LAYOUTS.find((l) => l.key === key);
+      if (!layout) return;
+      state.dockCollapsed = !layout.dock;
+      if (key === "screening") state.rankSort = { key: "myRank", dir: "desc" };
+      changeUi((ui) => { ui.layout = key; ui.maximized = ""; ui.columns = [...layout.columns]; });
+      renderBlotter();
+      document.getElementById("layout-popover").hidePopover?.();
+    });
+    document.getElementById("ui-reset").addEventListener("click", () => changeUi((ui) => Object.assign(ui, defaultUi()), { chart: true }));
     document.querySelectorAll("[data-range]").forEach((button) => {
       button.addEventListener("click", () => {
         state.chartRange = Number(button.dataset.range);
@@ -1321,7 +1453,9 @@
     else window.addEventListener("resize", queueChart);
     document.addEventListener("keydown", (event) => {
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") || document.activeElement?.isContentEditable;
-      if (event.key === "/" && !typing) {
+      if (event.key === "Escape" && state.ui.maximized && !document.querySelector(":popover-open")) {
+        changeUi((ui) => { ui.maximized = ""; });
+      } else if (event.key === "/" && !typing) {
         event.preventDefault();
         document.getElementById("symbol-search").focus();
       } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !typing && document.body.dataset.view !== "hub" && !event.target.closest?.(".tabs, .app-nav, .blotter-content, details")) {
@@ -1449,6 +1583,7 @@
       button.classList.toggle("is-active", button.dataset.style === state.selectedStyle);
       button.setAttribute("aria-pressed", String(button.dataset.style === state.selectedStyle));
     });
+    renderPreferences();
     renderWatchlist();
     renderTicket();
     renderRisk();
@@ -1917,28 +2052,83 @@
     const query = symbolQuery();
     const { key, dir } = state.rankSort;
     const sign = dir === "asc" ? 1 : -1;
-    document.querySelectorAll(".sortable th").forEach((th) => {
-      const sortKey = th.querySelector("button")?.dataset.sort;
-      if (sortKey === key) th.setAttribute("aria-sort", dir === "asc" ? "ascending" : "descending");
-      else th.removeAttribute("aria-sort");
-    });
+    const columns = WATCH_COLUMNS.filter((c) => state.ui.columns.includes(c.key));
+    const ranks = myRanks(state.analysis.metrics, state.ui.rank);
+    const sortColumn = WATCH_COLUMNS.find((c) => c.key === key);
+    const sortValue = (m) => sortColumn ? sortColumn.value(m, ranks) : m.symbol;
+    const headerCell = (k, label, title, num) => `<th scope="col"${num ? ' class="num"' : ""}${k === key ? ` aria-sort="${dir === "asc" ? "ascending" : "descending"}"` : ""}><button type="button" data-sort="${k}" title="${esc(title)}">${label}</button></th>`;
+    document.getElementById("watchlist-head").innerHTML = `<tr>${headerCell("symbol", "Symbol", "Ticker symbol", false)}${columns.map((c) => headerCell(c.key, c.label, c.title, c.num)).join("")}</tr>`;
     const tone = (value) => value > 0 ? "positive" : value < 0 ? "negative" : "";
     const metrics = state.analysis.metrics
       .filter((metric) => !query || metric.symbol.includes(query))
-      .sort((a, b) => key === "symbol" ? sign * a.symbol.localeCompare(b.symbol) : sign * ((Number(a[key]) || 0) - (Number(b[key]) || 0)));
-    body.innerHTML = metrics.length ? metrics.map((metric) => {
-      const setup = watchlistSetup(metric.symbol);
-      return `
+      .sort((a, b) => {
+        if (key === "symbol" || key === "sector") return sign * String(key === "symbol" ? a.symbol : a.sector).localeCompare(key === "symbol" ? b.symbol : b.sector);
+        const av = Number(sortValue(a)), bv = Number(sortValue(b));
+        return sign * ((Number.isFinite(av) ? av : -Infinity) - (Number.isFinite(bv) ? bv : -Infinity)) || a.symbol.localeCompare(b.symbol);
+      });
+    const cell = (c, metric) => {
+      if (c.key === "setup") {
+        const setup = watchlistSetup(metric.symbol);
+        return `<td>${setup ? `<span class="mini-badge ${setup.status.toLowerCase()}" title="${esc(setup.label)}">${setup.status}</span> <span class="setup-style">${esc(STYLE_SHORT[setup.style] || setup.style)}</span>` : "\u2014"}</td>`;
+      }
+      const value = c.value(metric, ranks);
+      return `<td class="${c.num ? "num" : ""} ${c.tone ? tone(value) : ""}">${c.cell(value)}</td>`;
+    };
+    body.innerHTML = metrics.length ? metrics.map((metric) => `
       <tr class="${metric.symbol === state.selectedSymbol ? "is-selected" : ""}" data-symbol="${metric.symbol}" tabindex="0" aria-selected="${metric.symbol === state.selectedSymbol}">
         <td><strong>${metric.symbol}</strong></td>
-        <td>${formatPrice(metric.price)}</td>
-        <td class="${tone(metric.ret1)}">${formatSignedPct(metric.ret1)}</td>
-        <td class="${tone(metric.ret20)}">${formatSignedPct(metric.ret20)}</td>
-        <td>${formatNumber(metric.score, 0)}</td>
-        <td>${setup ? `<span class="mini-badge ${setup.status.toLowerCase()}" title="${esc(setup.label)}">${setup.status}</span> <span class="setup-style">${esc(STYLE_SHORT[setup.style] || setup.style)}</span>` : "\u2014"}</td>
-      </tr>`;
-    }).join("") : `<tr class="empty-row"><td colspan="6">${query ? `No symbol matches \u201c${esc(query)}\u201d.` : "Universe is empty: edit it below and Apply."}</td></tr>`;
+        ${columns.map((c) => cell(c, metric)).join("")}
+      </tr>`).join("") : `<tr class="empty-row"><td colspan="${columns.length + 1}">${query ? `No symbol matches \u201c${esc(query)}\u201d.` : "Universe is empty: edit it below and Apply."}</td></tr>`;
     bindSymbolRows(body);
+  }
+
+  function renderPreferences() {
+    const ui = state.ui;
+    document.documentElement.dataset.textSize = ui.textSize;
+    document.documentElement.dataset.density = ui.density;
+    document.documentElement.dataset.layout = ui.layout;
+    document.getElementById("workspace").dataset.max = ui.maximized;
+    document.querySelectorAll("[data-win-max]").forEach((b) => {
+      const on = b.dataset.winMax === ui.maximized;
+      const name = b.getAttribute("aria-label").replace(/^(Maximize|Restore) /, "");
+      b.setAttribute("aria-pressed", String(on));
+      b.setAttribute("aria-label", `${on ? "Restore" : "Maximize"} ${name}`);
+      b.title = `${on ? "Restore" : "Maximize"} ${name}`;
+    });
+    const layout = LAYOUTS.find((l) => l.key === ui.layout);
+    document.getElementById("layout-name").textContent = layout.label;
+    document.getElementById("layout-list").innerHTML = LAYOUTS.map((l) => `
+      <button type="button" class="layout-option ${l.key === ui.layout ? "is-active" : ""}" data-layout="${l.key}" aria-pressed="${l.key === ui.layout}">
+        <b>${l.label}</b><span>${l.note}</span>
+      </button>`).join("");
+    document.querySelectorAll("[data-text-size]").forEach((b) => b.classList.toggle("is-active", b.dataset.textSize === ui.textSize));
+    document.querySelectorAll("[data-density]").forEach((b) => b.classList.toggle("is-active", b.dataset.density === ui.density));
+    document.getElementById("columns-list").innerHTML = WATCH_COLUMNS.map((c) => `
+      <label title="${esc(c.title)}"><input type="checkbox" data-column="${c.key}" ${ui.columns.includes(c.key) ? "checked" : ""}> ${c.label}</label>`).join("");
+    document.getElementById("indicators-list").innerHTML = CHART_LAYERS.map(([key, label]) => `
+      <label><input type="checkbox" data-layer="${key}" ${ui.indicators[key] ? "checked" : ""}> ${label}</label>`).join("");
+    const bang = ["Off", "!", "!!", "!!!"];
+    const bangTitle = ["Not used", "Somewhat important", "Important", "Very important"];
+    document.getElementById("rank-factors").innerHTML = RANK_FACTORS.map((f) => {
+      const item = ui.rank[f.key];
+      return `
+      <div class="rank-row ${item.weight ? "" : "is-off"}">
+        <span>${f.label}</span>
+        <button type="button" class="dir-button" data-rank-dir="${f.key}" aria-label="${f.label}: ${item.dir === 1 ? "higher" : "lower"} is better, click to flip">${item.dir === 1 ? "\u2191 Higher" : "\u2193 Lower"}</button>
+        <div class="segmented bang" role="group" aria-label="${f.label} importance">
+          ${bang.map((label, w) => `<button type="button" data-rank-weight="${f.key}:${w}" title="${bangTitle[w]}" class="${item.weight === w ? "is-active" : ""}" aria-pressed="${item.weight === w}">${label}</button>`).join("")}
+        </div>
+      </div>`;
+    }).join("");
+    document.querySelectorAll(".chart-legend [data-legend]").forEach((el) => el.classList.toggle("is-hidden", !ui.indicators[el.dataset.legend]));
+  }
+
+  function changeUi(update, { chart = false } = {}) {
+    update(state.ui);
+    renderPreferences();
+    renderWatchlist();
+    if (chart) drawChart();
+    saveState();
   }
 
   function renderTicket() {
@@ -1982,6 +2172,7 @@
         <div class="order-field"><span>Order Type</span><output>LMT</output></div>
         <div class="order-field"><span>Lmt Price</span><output>${formatPrice(setup.entry)}</output></div>
         <div class="order-field"><span>Time in Force</span><output>${tif}</output></div>
+        <div class="order-subhead">Attached orders</div>
         <div class="order-field"><span>Profit Taker</span><output class="positive">${formatPrice(setup.target)}</output></div>
         <div class="order-field"><span>Stop Loss</span><output class="negative">${formatPrice(setup.stop)}</output></div>
       </div>
@@ -2562,7 +2753,8 @@
     const sma20 = movingAverage(all, 20).slice(start);
     const sma50 = movingAverage(all, 50).slice(start);
     const setup = selectedSetup();
-    const levels = setup && setup.symbol === metric.symbol
+    const layers = state.ui.indicators;
+    const levels = layers.levels && setup && setup.symbol === metric.symbol
       ? [["ENTRY", setup.entry, color.entry], ["STOP", setup.stop, color.down], ["TARGET", setup.target, color.up]].filter(([, value]) => Number.isFinite(value) && value > 0)
       : [];
 
@@ -2577,7 +2769,7 @@
     ctx.textBaseline = "middle";
 
     const pad = { left: 8, right: 62, top: 26, bottom: 22 };
-    const hasVolume = rows.some((row) => row.volume > 0);
+    const hasVolume = layers.volume && rows.some((row) => row.volume > 0);
     const plotW = rect.width - pad.left - pad.right;
     const fullH = rect.height - pad.top - pad.bottom;
     const volH = hasVolume ? fullH * 0.22 : 0;
@@ -2650,7 +2842,7 @@
     });
 
     // Moving averages (computed on full history, then windowed)
-    [[sma20, color.sma20], [sma50, color.sma50]].forEach(([series, stroke]) => {
+    [[layers.sma20 && sma20, color.sma20], [layers.sma50 && sma50, color.sma50]].filter(([series]) => series).forEach(([series, stroke]) => {
       ctx.strokeStyle = stroke;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -2735,6 +2927,8 @@
 
   return {
     DEFAULT_UNIVERSE,
+    myRanks,
+    sanitizeUi,
     generateSampleData,
     parseCsv,
     analyze,

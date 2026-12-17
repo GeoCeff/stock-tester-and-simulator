@@ -48,6 +48,24 @@ Controls 32px, 6px radius. No shadows or gradients.
   fill + 3px leading accent.
 - Badges: 4px radius tinted `pass` / `reduce` / `reject`; `.source-badge` is a pill, amber for DEMO.
 
+## Customization
+Native `popover` menus (light dismiss, Esc closes), all saved in `state.ui` and validated on load
+(`sanitizeUi`):
+- **Columns** (watchlist header): 13 columns (Last, Chg %, 5D/20D/60D %, vs SPY, Volatility,
+  Avg $ Vol, Trend, Sector, Score, My Rank, Setup); every header has a plain-language tooltip.
+- **Rank by** (MultiSort-style): 9 factors, each with a direction (↑ Higher / ↓ Lower is better)
+  and importance Off / ! / !! / !!!. My Rank = importance-weighted average of each stock's
+  percentile within the watchlist, 0–100 (`myRanks`).
+- **Indicators** (chart header): SMA 20, SMA 50, Volume, Entry/stop/target.
+- **Settings** (gear, top bar): text size S/M/L, row density, keyboard shortcuts, reset.
+- **Window chrome**: every trade window has a blue link dot (it follows the selected symbol) and
+  a maximize/restore button; Esc restores. The Pause button is never hidden.
+- **Layouts** (top bar): Trading (default), Charting (narrow watchlist, wide chart), Screening
+  (wide watchlist with research columns sorted by My Rank). A layout sets widths, columns and the
+  bottom panel, and is remembered.
+
+Full replication brief: [docs/ui-redesign/IBKR_DESKTOP_REPLICATION_PROMPT.md](docs/ui-redesign/IBKR_DESKTOP_REPLICATION_PROMPT.md).
+
 ## Layout
 Desktop (≥1101px): rail | (top bar → DEMO banner → three cards → bottom card → status bar).
 Cards: Watchlist 400px (sortable Symbol, Last, Chg %, 20D %, Score, Setup; style filter in its

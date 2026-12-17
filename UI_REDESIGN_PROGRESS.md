@@ -179,3 +179,21 @@ Owner asked for it to look exactly like IBKR and picked IBKR Desktop (the newer 
 - Order ticket: pill BUY/SELL toggle, rounded 34px fields, 42px side-coloured order button.
 - Fixed: `overflow: hidden` on cards broke the sticky order button; cards use `overflow: clip`.
 - QA 72/72, self_check passed. Screenshots: `artifacts/ui-redesign/ibkr-desktop/`.
+
+## Round 5 (2026-12-18): customization from IBKR Desktop features
+Research: IBKR's own campus pages refuse automated fetches (403); used ibkrguides release notes
+v0.07 (MultiSort screener: up to 10 factors, direction arrows, ! / !! / !!! importance) and a
+third-party IBKR Desktop tutorial (customizable watchlist columns, indicator panel, hotkeys and
+display settings).
+- Watchlist Columns menu (13 columns, tooltips on every header), Rank by (MultiSort-style My Rank),
+  chart Indicators menu, Settings (text size, density, shortcuts). Saved and validated on load.
+- Style filter moved to a "Setups for" toolbar row under the watchlist title.
+- QA 80/80 (8 new customization checks), pytest 71, self_check passed.
+
+## Round 6 (2026-12-18): IBKR Desktop replication brief, windows and layouts
+- Wrote `docs/ui-redesign/IBKR_DESKTOP_REPLICATION_PROMPT.md` (confirmed vs recalled facts, tokens,
+  shell, window chrome, layouts, each window, acceptance) and implemented its gaps:
+  link dots + maximize/restore (Esc) on Watchlist, Chart and Order Ticket; Layout menu with
+  Trading / Charting / Screening templates; "Attached orders" group in the ticket; chart header
+  wraps when narrow. Per-window collapse skipped (leaves an empty column).
+- QA 87/87 (7 new window/layout checks incl. persistence across reload), pytest 71, self_check.
