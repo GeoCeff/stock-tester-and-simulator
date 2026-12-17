@@ -76,3 +76,8 @@ htmlcov/
 # Node
 node_modules/
 npm-debug.log
+
+# UI QA screenshots and design-hook caches (regenerate with artifacts/ui-redesign/qa_harness.mjs)
+artifacts/ui-redesign/*/
+.impeccable/*
+!.impeccable/config.json

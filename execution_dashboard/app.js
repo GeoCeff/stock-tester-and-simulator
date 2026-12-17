@@ -3,7 +3,7 @@
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.StockAnalyzer = api;
 })(this, function () {
-  // Headlines, AI text and IBKR fields are untrusted: escape everything interpolated into innerHTML.
+  // Headlines, AI text and imported CSV fields are untrusted: escape everything interpolated into innerHTML.
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
   const BENCHMARKS = new Set(["SPY", "QQQ", "XLK", "XLF", "XLE", "XLV"]);
   const STYLE_LABELS = {
@@ -12,6 +12,7 @@
     SWING_5D: "Swing 5D",
     SWING_20D: "Swing 20D"
   };
+  const STYLE_SHORT = { DAY_TRADE: "Day", OVERNIGHT_1D: "1D", SWING_5D: "5D", SWING_20D: "20D" };
   const STYLE_CONFIG = {
     DAY_TRADE: { horizon: 1, riskPct: 0.0025, stopAtr: 0.7, targetR: 1.4, minProb: 0.53, flatten: true },
     OVERNIGHT_1D: { horizon: 1, riskPct: 0.003, stopAtr: 1.2, targetR: 1.6, minProb: 0.55 },
@@ -38,15 +39,13 @@
   const RESEARCH_NEWS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
   const RESEARCH_MAX_AGE_MINUTES = 30;
   const RESEARCH_REFRESH_MS = 60 * 60 * 1000;
-  const QUOTE_MAX_AGE_MS = 5000;
   const ACCOUNT = {
     equity: 100000,
     buyingPower: 100000,
     dayPL: 0,
-    ibkrMode: "PAPER",
     dayTradingEligible: false,
     dayTradingMinimum: 25000,
-    commissionPlan: "IBKR_PRO_FIXED",
+    commissionPlan: "PER_SHARE",
     commissionPerShare: 0.005,
     minCommission: 1,
     maxCommissionPct: 0.01,
@@ -54,7 +53,6 @@
     dailyMaxLossDollars: 0,
     dailyProfitTargetDollars: 0,
     dailyMaxProfitDollars: 0,
-    maxAutoTradesPerDay: 1,
     maxPositionWeight: 0.05,
     maxSectorWeight: 0.25,
     maxTotalStopRisk: 0.03,
@@ -62,7 +60,6 @@
     maxSpreadBps: 20,
     maxSlippageBps: 25,
     minTradesToValidate: 10,
-    minPaperTradesForLive: 30,
     minGraphTradesToBoost: 8,
     minGraphTradesToReject: 12,
     minExpectancy: 0.001,
@@ -81,6 +78,19 @@
     return value == null || value === "" || !Number.isFinite(number)
       ? "-"
       : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(number);
+  }
+
+  function formatPrice(value, digits = 2) {
+    const number = Number(value);
+    return value == null || value === "" || !Number.isFinite(number)
+      ? "\u2014"
+      : number.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  }
+
+  function signedPrice(value, digits = 2) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "\u2014";
+    return `${number > 0 ? "+" : number < 0 ? "\u2212" : ""}${formatPrice(Math.abs(number), digits)}`;
   }
 
   function formatSignedPct(value, digits = 2) {
@@ -102,7 +112,7 @@
   }
 
   function estimateTradeFee(shares, price) {
-    if (ACCOUNT.commissionPlan === "IBKR_LITE") return 0;
+    if (ACCOUNT.commissionPlan === "ZERO") return 0;
     const value = Math.max(0, Number(shares) * Number(price));
     if (!value) return 0;
     const raw = Math.max(ACCOUNT.minCommission, Number(shares) * ACCOUNT.commissionPerShare);
@@ -128,18 +138,6 @@
     if (account.dailyProfitTargetDollars > 0 && account.dayPL >= account.dailyProfitTargetDollars) reasons.push(`daily profit target hit (${formatMoney(account.dailyProfitTargetDollars)})`);
     if (account.dailyMaxProfitDollars > 0 && account.dayPL >= account.dailyMaxProfitDollars) reasons.push(`daily max profit hit (${formatMoney(account.dailyMaxProfitDollars)})`);
     return reasons;
-  }
-
-  function todayKey() {
-    return new Date().toISOString().slice(0, 10);
-  }
-
-  function resetAutoTradeCountIfNeeded() {
-    const today = todayKey();
-    if (state.autoTradeDate !== today) {
-      state.autoTradeDate = today;
-      state.autoTradeCount = 0;
-    }
   }
 
   function ageMs(isoTime) {
@@ -321,18 +319,6 @@
     return "pass";
   }
 
-  function quoteFreshnessReason(symbol) {
-    const quote = state.ibkr.quotes[symbol];
-    if (!quote?.timeMs) return "fresh live quote required";
-    const age = Date.now() - quote.timeMs;
-    return age > QUOTE_MAX_AGE_MS ? `quote stale (${Math.round(age / 1000)}s old)` : "";
-  }
-
-  function quoteAgeSeconds(symbol) {
-    const time = state.ibkr.quotes[symbol]?.timeMs;
-    return time ? Math.round((Date.now() - time) / 1000) : null;
-  }
-
   function newsTone(symbol) {
     const news = researchForSymbol(symbol)?.news || [];
     if (news.some((item) => item.sentiment === "negative")) return "negative";
@@ -342,8 +328,6 @@
 
   function tradeFeatures(setup) {
     const metric = setup.metric || {};
-    const quote = state.ibkr.quotes[setup.symbol] || {};
-    const spreadPct = quote.bid && quote.ask ? (quote.ask - quote.bid) / ((quote.ask + quote.bid) / 2) : metric.spreadBps / 10000;
     return {
       symbol: setup.symbol,
       style: setup.style,
@@ -359,9 +343,8 @@
       volatilityBucket: band(metric.vol20 || 0, 0.2, 0.45),
       relative20: metric.relative20 || 0,
       liquidity: metric.liquidity || 0,
-      spreadBps: metric.spreadBps || spreadPct * 10000,
+      spreadBps: metric.spreadBps || 0,
       slippageBps: metric.slippageBps || 0,
-      quoteAgeSeconds: quoteAgeSeconds(setup.symbol),
       stopDistancePct: setup.entry ? Math.abs(setup.entry - setup.stop) / setup.entry : 0,
       riskPct: setup.accountRiskPct || 0,
       feeDragPct: setup.fees?.dragPct || 0,
@@ -370,21 +353,6 @@
       newsTone: newsTone(setup.symbol),
       modelPack: state.modelPack ? modelPackLabel(setup) : "heuristic fallback"
     };
-  }
-
-  function fullAutoReasons(setup) {
-    resetAutoTradeCountIfNeeded();
-    const reasons = [];
-    if (state.mode !== "FULL_AUTO") reasons.push("bot mode is not full auto");
-    if (!state.fullAutoEnabled) reasons.push("server full auto lock is off");
-    if (!state.liveOrdersEnabled) reasons.push("server live orders are off");
-    if (!state.autoScout) reasons.push("auto scout is off");
-    if (ACCOUNT.ibkrMode !== "LIVE_CONFIRM") reasons.push("IBKR mode is not live confirm");
-    if (ACCOUNT.maxAutoTradesPerDay <= 0) reasons.push("max auto trades/day is zero");
-    if (state.autoTradeCount >= ACCOUNT.maxAutoTradesPerDay) reasons.push("max auto trades/day reached");
-    if (state.autoOrderInFlight) reasons.push("auto order already in flight");
-    if (setup) reasons.push(...ibkrReadiness(setup).reasons);
-    return reasons;
   }
 
   function hashSymbol(symbol) {
@@ -705,15 +673,6 @@
     return { trades: trades.length, winRate, expectancy, profitFactor };
   }
 
-  function closedTradesForStyle(style) {
-    return state.closedTrades.filter((trade) => trade.style === style);
-  }
-
-  function paperFirstReason(setup) {
-    const trades = closedTradesForStyle(setup.style).length;
-    return trades >= ACCOUNT.minPaperTradesForLive ? "" : `paper/live-small warmup: ${trades}/${ACCOUNT.minPaperTradesForLive} closed ${setup.label} trades`;
-  }
-
   function strategyValidationStatus(style) {
     const stats = strategyStats(style);
     if (stats.trades < ACCOUNT.minTradesToValidate) return "reduce";
@@ -946,20 +905,11 @@
     orders: [],
     closedTrades: [],
     positions: [],
-    ibkrOpenOrders: [],
-    ibkrTrades: [],
+    openOrders: [],
     universe: [...DEFAULT_UNIVERSE],
-    liveQuotes: false,
-    liveTimer: null,
-    quotePollInFlight: false,
     autoScout: false,
     autoScoutSeen: new Set(),
     viewMode: "DETAILED",
-    liveOrdersEnabled: false,
-    fullAutoEnabled: false,
-    autoOrderInFlight: false,
-    autoTradeDate: "",
-    autoTradeCount: 0,
     serverStore: false,
     auditCount: 0,
     modelPack: null,
@@ -971,17 +921,6 @@
     lastStateSave: "",
     killSwitch: false,
     eventBlocklist: [],
-    ibkr: {
-      connected: false,
-      status: "Offline",
-      accounts: [],
-      accountId: "",
-      conids: {},
-      quotes: {},
-      lastSync: "",
-      error: "",
-      diagnostics: null
-    },
     journal: []
   };
 
@@ -1004,6 +943,7 @@
     await loadResearchSnapshot();
     await loadMarketBars();
     state.analysis = analyze(state.data, state.universe);
+    markOpenOrdersToMarket();
     selectBotPick();
     wireEvents();
     render();
@@ -1039,18 +979,12 @@
       state.viewMode = saved.viewMode === "FOCUS" ? "FOCUS" : "DETAILED";
       state.orders = Array.isArray(saved.orders) ? saved.orders : [];
       state.closedTrades = Array.isArray(saved.closedTrades) ? saved.closedTrades : [];
-      state.ibkrTrades = Array.isArray(saved.ibkrTrades) ? saved.ibkrTrades : [];
       state.journal = state.journal.length ? state.journal : Array.isArray(saved.journal) ? saved.journal.slice(0, 200) : [];
       state.eventBlocklist = Array.isArray(saved.eventBlocklist) ? saved.eventBlocklist : [];
-      if (saved.auto) {
-        state.autoTradeDate = saved.auto.autoTradeDate || "";
-        state.autoTradeCount = Number(saved.auto.autoTradeCount || 0);
-      }
       if (saved.account) Object.assign(ACCOUNT, saved.account);
-      if (saved.ibkr) {
-        state.ibkr.accountId = saved.ibkr.accountId || state.ibkr.accountId;
-        state.ibkr.conids = saved.ibkr.conids && typeof saved.ibkr.conids === "object" ? saved.ibkr.conids : state.ibkr.conids;
-      }
+      // ponytail: migrate state saved before broker integration was removed.
+      ACCOUNT.commissionPlan = ACCOUNT.commissionPlan === "ZERO" || ACCOUNT.commissionPlan === "IBKR_LITE" ? "ZERO" : "PER_SHARE";
+      ["ibkrMode", "maxAutoTradesPerDay", "minPaperTradesForLive"].forEach((key) => delete ACCOUNT[key]);
     } catch {
       // ponytail: local persistence is convenience only; corrupted state falls back to defaults.
     }
@@ -1063,11 +997,8 @@
       universe: state.universe,
       orders: state.orders.slice(0, 100),
       closedTrades: state.closedTrades.slice(0, 500),
-      ibkrTrades: state.ibkrTrades.slice(0, 500),
       journal: state.journal.slice(0, 200),
       modelVersion: MODEL_VERSION,
-      ibkr: { accountId: state.ibkr.accountId, conids: state.ibkr.conids },
-      auto: { autoTradeDate: state.autoTradeDate, autoTradeCount: state.autoTradeCount },
       eventBlocklist: state.eventBlocklist
     };
     state.lastStateSave = new Date().toLocaleTimeString();
@@ -1099,13 +1030,9 @@
   async function syncServerHealth() {
     try {
       const health = await apiGet("/api/health");
-      state.liveOrdersEnabled = Boolean(health.liveOrdersEnabled);
-      state.fullAutoEnabled = Boolean(health.fullAutoEnabled);
       state.openAiEnabled = Boolean(health.openAiEnabled);
       state.openAiModel = health.openAiModel || "";
     } catch {
-      state.liveOrdersEnabled = false;
-      state.fullAutoEnabled = false;
       state.openAiEnabled = false;
       state.openAiModel = "";
     }
@@ -1151,7 +1078,6 @@
   }
 
   function dataSourceLabel() {
-    if (state.ibkr.connected) return "IBKR synced";
     return state.dataSource === "research" ? "real daily bars" : "DEMO (simulated)";
   }
 
@@ -1284,7 +1210,7 @@
       const local = withCachedNews(buildResearchSnapshot(state.data, state.universe));
       state.researchSnapshot = local;
       // Simulated prices must never be persisted or sent to news/AI review as market context.
-      if (state.dataSource !== "demo" || state.ibkr.connected) {
+      if (state.dataSource !== "demo") {
         try {
           const result = await apiPost("/api/research-refresh", { snapshot: local, symbols: state.universe });
           state.researchSnapshot = result.snapshot || local;
@@ -1302,13 +1228,7 @@
 
   function wireEvents() {
     document.getElementById("bot-mode").addEventListener("change", (event) => {
-      if (event.target.value === "FULL_AUTO" && !state.fullAutoEnabled) {
-        event.target.value = state.mode;
-        state.journal.unshift(journalLine("Full auto is locked: restart server with ENABLE_FULL_AUTO=1", "Auto"));
-        render();
-        return;
-      }
-      state.mode = event.target.value;
+      state.mode = event.target.value === "PAPER" ? "PAPER" : "ALERT_ONLY";
       state.journal.unshift(journalLine(`Mode changed to ${state.mode}`, "Mode"));
       render();
     });
@@ -1327,37 +1247,52 @@
     document.querySelectorAll(".tab").forEach((button) => {
       button.addEventListener("click", () => {
         state.activeTab = button.dataset.tab;
+        state.dockCollapsed = false;
         renderBlotter();
       });
     });
     document.querySelectorAll(".tab-group-label").forEach((button) => {
       button.addEventListener("click", () => {
         state.activeTab = button.parentElement.querySelector(".tab").dataset.tab;
+        state.dockCollapsed = false;
         renderBlotter();
       });
+    });
+    document.getElementById("dock-toggle").addEventListener("click", () => {
+      state.dockCollapsed = !state.dockCollapsed;
+      renderBlotter();
     });
     document.querySelectorAll(".section-link").forEach((button) => {
       button.addEventListener("click", () => {
         const analysisTab = button.dataset.analysisTab;
+        // ponytail: Research/Backtests/Portfolio/Activity are the analysis hub opened full-height on its matching tab.
+        document.body.dataset.view = analysisTab ? "hub" : "trade";
+        // ponytail: the trade-view dock only shows .dock-tab tabs; fall back to the journal.
+        if (!analysisTab && !document.querySelector(`.tab.dock-tab[data-tab="${state.activeTab}"]`)) state.activeTab = "journal";
         if (analysisTab) {
           state.viewMode = "DETAILED";
           state.activeTab = analysisTab;
-          render();
+          state.dockCollapsed = false;
         }
-        document.querySelectorAll(".section-link").forEach((item) => item.classList.toggle("is-active", item === button));
-        document.getElementById(button.dataset.section)?.scrollIntoView({ behavior: "smooth", block: "start" });
+        document.querySelectorAll(".section-link").forEach((item) => {
+          item.classList.toggle("is-active", item === button);
+          if (item === button) item.setAttribute("aria-current", "page");
+          else item.removeAttribute("aria-current");
+        });
+        render();
+        window.scrollTo(0, 0);
       });
     });
-    document.getElementById("symbol-search").addEventListener("input", renderRankings);
-    document.getElementById("quote-tape").addEventListener("click", (event) => {
-      const item = event.target.closest(".tape-item");
-      if (item) selectSymbol(item.dataset.symbol);
+    document.getElementById("symbol-search").addEventListener("input", renderWatchlist);
+    document.getElementById("symbol-search").addEventListener("keydown", (event) => {
+      const first = document.querySelector("#watchlist-body tr[data-symbol]");
+      if (event.key === "Enter" && first) selectSymbol(first.dataset.symbol);
     });
     document.querySelectorAll(".sortable th button").forEach((button) => {
       button.addEventListener("click", () => {
         const key = button.dataset.sort;
         state.rankSort = { key, dir: state.rankSort.key === key && state.rankSort.dir === "desc" ? "asc" : key === "symbol" ? "asc" : "desc" };
-        renderRankings();
+        renderWatchlist();
       });
     });
     document.querySelectorAll("[data-range]").forEach((button) => {
@@ -1377,28 +1312,30 @@
       state.chartHover = null;
       drawChart();
     });
-    window.addEventListener("resize", () => drawChart());
+    let chartFrame = 0;
+    const queueChart = () => {
+      cancelAnimationFrame(chartFrame);
+      chartFrame = requestAnimationFrame(() => drawChart());
+    };
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(queueChart).observe(chart.parentElement);
+    else window.addEventListener("resize", queueChart);
     document.addEventListener("keydown", (event) => {
-      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "");
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") || document.activeElement?.isContentEditable;
       if (event.key === "/" && !typing) {
         event.preventDefault();
         document.getElementById("symbol-search").focus();
-      } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !typing && !event.target.closest?.(".tabs, .app-nav")) {
+      } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !typing && document.body.dataset.view !== "hub" && !event.target.closest?.(".tabs, .app-nav, .blotter-content, details")) {
         event.preventDefault();
         moveSelection(event.key === "ArrowDown" ? 1 : -1);
       }
     });
     document.getElementById("paper-order").addEventListener("click", submitPaperOrder);
-    document.getElementById("queue-live").addEventListener("click", queueLiveOrder);
-    document.getElementById("live-submit").addEventListener("click", submitLiveOrder);
     document.getElementById("copy-plan").addEventListener("click", copyOrderPlan);
     document.getElementById("export-plan").addEventListener("click", exportOrderPlan);
     document.getElementById("reject-setup").addEventListener("click", rejectSetup);
     document.getElementById("csv-file").addEventListener("change", importCsv);
     document.getElementById("positions-file").addEventListener("change", importPositions);
     document.getElementById("orders-file").addEventListener("change", importOpenOrders);
-    document.getElementById("sync-ibkr").addEventListener("click", syncIbkr);
-    document.getElementById("live-quotes").addEventListener("click", toggleLiveQuotes);
     document.getElementById("auto-scout").addEventListener("click", toggleAutoScout);
     document.getElementById("view-mode").addEventListener("click", () => {
       state.viewMode = state.viewMode === "DETAILED" ? "FOCUS" : "DETAILED";
@@ -1407,46 +1344,74 @@
       render();
     });
     document.getElementById("apply-universe").addEventListener("click", applyUniverse);
-    document.getElementById("fetch-history").addEventListener("click", fetchIbkrHistoryForUniverse);
     document.getElementById("refresh-research").addEventListener("click", async () => {
       await refreshResearch(false);
       render();
     });
     document.getElementById("event-blocklist").addEventListener("change", applyEventBlocklist);
-    document.getElementById("ibkr-account").addEventListener("change", (event) => {
-      state.ibkr.accountId = event.target.value;
-      syncIbkr();
-    });
     document.getElementById("account-equity-input").addEventListener("change", updateAccountInputs);
     document.getElementById("buying-power-input").addEventListener("change", updateAccountInputs);
     document.getElementById("day-pl-input").addEventListener("change", updateAccountInputs);
     document.getElementById("daily-max-loss-input").addEventListener("change", updateAccountInputs);
     document.getElementById("daily-profit-target-input").addEventListener("change", updateAccountInputs);
     document.getElementById("daily-max-profit-input").addEventListener("change", updateAccountInputs);
-    document.getElementById("max-auto-trades-input").addEventListener("change", updateAccountInputs);
     document.getElementById("day-trade-eligible").addEventListener("change", updateAccountInputs);
     document.getElementById("day-trade-min-input").addEventListener("change", updateAccountInputs);
     document.getElementById("commission-plan").addEventListener("change", updateAccountInputs);
     document.getElementById("commission-per-share-input").addEventListener("change", updateAccountInputs);
     document.getElementById("min-commission-input").addEventListener("change", updateAccountInputs);
-    document.getElementById("ibkr-mode").addEventListener("change", updateAccountInputs);
-    window.addEventListener("resize", () => drawChart());
+    renderClock();
+    setInterval(renderClock, 30000);
+  }
+
+  function renderClock() {
+    const clock = document.getElementById("status-clock");
+    if (!clock) return;
+    const time = (timeZone) => new Date().toLocaleTimeString("en-US", { timeZone, hour: "2-digit", minute: "2-digit", hour12: false });
+    clock.textContent = `ET ${time("America/New_York")} · PHT ${time("Asia/Manila")}`;
+  }
+
+
+  function renderStatusBar() {
+    const demo = state.dataSource === "demo";
+    const source = document.getElementById("status-source");
+    source.textContent = demo ? "DEMO · simulated prices" : `Data: ${dataSourceLabel()} · through ${state.analysis.latestDate}`;
+    source.classList.toggle("is-demo", demo);
+    document.getElementById("status-mode").textContent = `Mode: ${executionModeLabel()}`;
+    document.getElementById("status-scout").textContent = `Auto Scout: ${state.autoScout ? "on" : "off"}`;
+    const paused = document.getElementById("status-paused");
+    paused.textContent = state.paused ? "PAUSED · new orders blocked" : "Running";
+    paused.classList.toggle("is-alert", state.paused);
+  }
+
+
+  function renderSymbolBar() {
+    const target = document.getElementById("symbol-quote");
+    if (!target) return;
+    const metric = state.analysis.metrics.find((item) => item.symbol === state.selectedSymbol) || state.analysis.metrics[0];
+    if (!metric) {
+      target.innerHTML = `<b class="sq-symbol">\u2014</b><span class="muted">No symbol data</span>`;
+      return;
+    }
+    const demo = state.dataSource === "demo";
+    const previous = metric.rows.at(-2);
+    const change = previous ? metric.price - previous.close : NaN;
+    const cls = !Number.isFinite(change) || change === 0 ? "" : change > 0 ? "positive" : "negative";
+    target.innerHTML = `
+      <b class="sq-symbol">${esc(metric.symbol)}</b>
+      <span class="sq-last">${formatPrice(metric.price)}</span>
+      <span class="sq-change ${cls}">${signedPrice(change)} ${formatSignedPct(metric.ret1)}</span>
+      <span class="sq-meta">Vol ${metric.last.volume ? compactNumber(metric.last.volume) : "\u2014"} · H ${formatPrice(metric.last.high)} · L ${formatPrice(metric.last.low)} · ${esc(metric.sector)}</span>
+      <span class="source-badge ${demo ? "is-demo" : ""}">${demo ? "DEMO · simulated" : `Daily · ${esc(metric.last.date)}`}</span>`;
   }
 
   function render() {
-    resetAutoTradeCountIfNeeded();
     const activeSetup = selectedSetup();
     if (activeSetup) {
       state.selectedSymbol = activeSetup.symbol;
       state.selectedSetupId = activeSetup.id;
     }
     document.body.classList.toggle("simple-mode", state.viewMode !== "DETAILED");
-    if (state.mode === "FULL_AUTO" && !state.fullAutoEnabled) state.mode = "ALERT_ONLY";
-    const fullAutoOption = document.querySelector('#bot-mode option[value="FULL_AUTO"]');
-    if (fullAutoOption) {
-      fullAutoOption.disabled = !state.fullAutoEnabled;
-      fullAutoOption.textContent = state.fullAutoEnabled ? "Full auto" : "Full auto (locked)";
-    }
     document.getElementById("bot-mode").value = state.mode;
     document.getElementById("account-equity-input").value = ACCOUNT.equity;
     document.getElementById("buying-power-input").value = ACCOUNT.buyingPower;
@@ -1454,17 +1419,11 @@
     document.getElementById("daily-max-loss-input").value = ACCOUNT.dailyMaxLossDollars;
     document.getElementById("daily-profit-target-input").value = ACCOUNT.dailyProfitTargetDollars;
     document.getElementById("daily-max-profit-input").value = ACCOUNT.dailyMaxProfitDollars;
-    document.getElementById("max-auto-trades-input").value = ACCOUNT.maxAutoTradesPerDay;
     document.getElementById("day-trade-eligible").value = ACCOUNT.dayTradingEligible ? "YES" : "NO";
     document.getElementById("day-trade-min-input").value = ACCOUNT.dayTradingMinimum;
     document.getElementById("commission-plan").value = ACCOUNT.commissionPlan;
     document.getElementById("commission-per-share-input").value = ACCOUNT.commissionPerShare;
     document.getElementById("min-commission-input").value = ACCOUNT.minCommission;
-    document.getElementById("ibkr-mode").value = ACCOUNT.ibkrMode;
-    renderIbkrAccounts();
-    renderIbkrDiagnosticsPanel();
-    document.getElementById("ibkr-status-top").textContent = state.ibkr.status;
-    document.getElementById("live-quotes").textContent = state.liveQuotes ? "Live Quotes On" : "Live Quotes Off";
     document.getElementById("auto-scout").textContent = state.autoScout ? "Auto Scout On" : "Auto Scout Off";
     document.getElementById("view-mode").textContent = state.viewMode === "DETAILED" ? "Focus View" : "Full Workspace";
     const universeInput = document.getElementById("universe-input");
@@ -1472,21 +1431,25 @@
     const eventInput = document.getElementById("event-blocklist");
     if (document.activeElement !== eventInput) eventInput.value = state.eventBlocklist.join("\n");
     document.getElementById("market-regime").textContent = `${state.analysis.regime.regime} ${formatPct(state.analysis.regime.score, 0)}`;
-    document.getElementById("account-equity").textContent = formatMoney(ACCOUNT.equity);
+    document.getElementById("account-equity").textContent = formatPrice(ACCOUNT.equity);
+    document.getElementById("account-buying-power").textContent = formatPrice(ACCOUNT.buyingPower);
+    const dayPl = document.getElementById("account-day-pl");
+    dayPl.textContent = signedPrice(ACCOUNT.dayPL);
+    dayPl.className = ACCOUNT.dayPL > 0 ? "positive" : ACCOUNT.dayPL < 0 ? "negative" : "";
+    document.getElementById("account-loss-limit").textContent = formatPrice(dailyLossLimitDollars());
     document.getElementById("open-risk").textContent = formatPct(ACCOUNT.equity ? totalOpenRisk() / ACCOUNT.equity : 0);
-    const freshness = document.getElementById("data-freshness");
-    freshness.textContent = state.dataSource === "demo" && !state.ibkr.connected ? "DEMO" : state.analysis.latestDate;
-    freshness.title = `${dataSourceLabel()} / latest bar ${state.analysis.latestDate}`;
-    freshness.classList.toggle("is-demo", state.dataSource === "demo" && !state.ibkr.connected);
     document.getElementById("pause-bot").textContent = state.paused ? "Resume" : "Pause";
+    document.getElementById("pause-bot").setAttribute("aria-pressed", String(state.paused));
+    document.body.classList.toggle("is-paused", state.paused);
+    renderStatusBar();
+    renderSymbolBar();
     renderCommandSummary();
-    renderDecisionPanel();
     renderResearchPanel();
-    renderWorkflow();
-    renderQuoteTape();
+    document.querySelectorAll(".style-filter").forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.style === state.selectedStyle);
+      button.setAttribute("aria-pressed", String(button.dataset.style === state.selectedStyle));
+    });
     renderWatchlist();
-    renderSetupList();
-    renderRankings();
     renderTicket();
     renderRisk();
     renderBlotter();
@@ -1496,57 +1459,16 @@
   function renderCommandSummary() {
     const banner = document.getElementById("system-banner");
     const fileMode = typeof location !== "undefined" && location.protocol === "file:";
-    const demo = state.dataSource === "demo" && !state.ibkr.connected;
+    const demo = state.dataSource === "demo";
     const messages = [
-      fileMode ? "Offline file mode: open http://127.0.0.1:8787 for IBKR sync, live quotes, and live-order controls." : "",
-      demo ? "DEMO prices: no real bar cache was found, so every price, ranking, and score below is simulated. Run run_research_agent.py or sync IBKR." : ""
+      fileMode ? "Offline file mode: start the local server and open http://127.0.0.1:8787 to save state and load real bars." : "",
+      demo ? "DEMO prices: no real bar cache was found, so every price, ranking, and score below is simulated. Run run_research_agent.py to load real daily bars." : ""
     ].filter(Boolean);
     banner.textContent = messages.join(" ");
     banner.classList.toggle("is-hidden", !messages.length);
 
     const evidence = researchEvidence(state.researchAgent);
-    document.getElementById("summary-primary-strategy").textContent = `${evidence.strategy} / rules frozen`;
-    document.getElementById("summary-evidence").textContent = `${evidence.paperStatus} / ${evidence.paperClosed} of 30 paper closes • ${evidence.shadowClosed} shadow`;
-    document.getElementById("summary-universe").textContent = `${state.universe.length} liquid stocks / no cherry-picking`;
-    document.getElementById("summary-next-action").textContent = evidence.nextAction;
-  }
-
-  function renderDecisionPanel() {
-    const setup = bestReadySetup();
-    const status = document.getElementById("decision-status");
-    const title = document.getElementById("decision-title");
-    const trade = document.getElementById("decision-trade");
-    const numbers = document.getElementById("decision-numbers");
-    const actions = document.getElementById("decision-actions");
-    if (!status || !title || !trade || !numbers || !actions) return;
-
-    document.getElementById("decision-panel").dataset.state = setup && ibkrReadiness(setup).ok ? "ready" : "blocked";
-    if (!setup) {
-      const evidence = researchEvidence(state.researchAgent);
-      status.textContent = "No trade";
-      title.textContent = "No setup is ready";
-      trade.textContent = "No setup passes every research, evidence, and risk gate, so the desk is not proposing an order. That is the expected answer until the research lane earns its paper evidence.";
-      numbers.innerHTML = "";
-      actions.textContent = `Research gate: ${evidence.holdoutStatus}; paper ${evidence.paperClosed}/30; shadow ${evidence.shadowClosed} closed.`;
-      return;
-    }
-
-    const readiness = ibkrReadiness(setup);
-    const quote = state.ibkr.quotes[setup.symbol]?.last || setup.entry;
-    const source = dataSourceLabel();
-    const buyText = `Buy ${setup.shares} shares of ${setup.symbol} near ${formatMoney(setup.entry)}. Stop ${formatMoney(setup.stop)}. Target ${formatMoney(setup.target)}.`;
-    status.textContent = `${source} / ${readiness.status}`;
-    title.textContent = readiness.ok ? `Bot pick: ${setup.symbol} ${setup.label}` : `No live trade yet: ${setup.symbol} candidate`;
-    trade.textContent = readiness.ok ? buyText : `Do not trade yet. ${readiness.reason}. Candidate plan: ${buyText}`;
-    numbers.innerHTML = [
-      decisionKpi("Last", formatMoney(quote)),
-      decisionKpi("Shares", setup.shares),
-      decisionKpi("Risk", formatMoney(setup.riskDollars)),
-      decisionKpi("Fees", formatMoney(setup.fees.roundTrip)),
-      decisionKpi("Net edge", formatPct(setup.netExpectedReturn)),
-      decisionKpi("Hold", `${setup.maxHold}d`)
-    ].join("");
-    actions.textContent = decisionActionText(setup, readiness);
+    document.getElementById("summary-primary-strategy").textContent = `Strategy: ${evidence.strategy} · rules frozen · paper ${evidence.paperClosed}/30`;
   }
 
   function renderResearchPanel() {
@@ -1554,108 +1476,31 @@
     const row = setup ? researchForSymbol(setup.symbol) : null;
     const candidate = setup ? researchAgentCandidate(setup.symbol, setup.style) : null;
     const content = researchPanelContent(setup, row, candidate);
-    const technical = row?.technical || {};
-    const modelStatus = document.getElementById("model-status");
-    const title = document.getElementById("research-title");
     const summary = document.getElementById("research-summary");
-    const numbers = document.getElementById("research-numbers");
     const button = document.getElementById("refresh-research");
-    if (!modelStatus || !title || !summary || !numbers || !button) return;
-    modelStatus.textContent = `Model: ${modelPackLabel(setup)} / GPT: ${state.openAiEnabled ? state.openAiModel : "off"}`;
+    if (!summary || !button) return;
     button.disabled = state.researchInFlight;
-    button.textContent = state.researchInFlight ? "Refreshing" : "Refresh Context";
+    button.textContent = state.researchInFlight ? "Refreshing" : "Refresh";
+    summary.title = content.summary;
     if (!setup) {
-      title.textContent = content.title;
       summary.textContent = content.summary;
-      numbers.innerHTML = "";
       return;
     }
-    const age = Number.isFinite(researchAgeMinutes()) ? `${Math.round(researchAgeMinutes())}m old` : "not refreshed";
-    const newsStatus = row?.news_status === "ok" ? `${row.news.length} headline(s)` : "news unavailable";
-    title.textContent = content.title;
-    summary.textContent = content.summary;
-    numbers.innerHTML = [
-      decisionKpi(content.label, content.action),
-      decisionKpi("RSI14", formatNumber(technical.rsi14, 1)),
-      decisionKpi("SMA50", formatMoney(technical.sma50)),
-      decisionKpi("Rel 20D", formatPct(technical.relative_20d)),
-      decisionKpi("News", newsStatus),
-      decisionKpi("GPT", row?.ai_status === "ok" ? row.ai_model || "on" : state.openAiEnabled ? "pending" : "off"),
-      decisionKpi("Updated", age)
-    ].join("");
-  }
-
-  function decisionKpi(label, value) {
-    return `<span><small>${esc(label)}</small><strong>${esc(value)}</strong></span>`;
+    const action = String(content.action).toLowerCase();
+    const badge = action === "clear" || action === "pass" ? "pass" : action === "reject" ? "reject" : "reduce";
+    const age = Number.isFinite(researchAgeMinutes()) ? `updated ${Math.round(researchAgeMinutes())}m ago` : "not refreshed";
+    const news = row?.news_status === "ok" ? `${row.news.length} headline${row.news.length === 1 ? "" : "s"}` : "news unavailable";
+    summary.innerHTML = `<span class="mini-badge ${badge}">${esc(content.action)}</span> ${esc(content.label)} · ${esc(news)} · ${esc(age)}`;
   }
 
   function decisionActionText(setup, readiness) {
-    if (!readiness.ok) return `Fix first: ${readiness.reason}`;
-    if (state.mode === "PAPER") return "Paper mode: click Approve Paper, or turn Auto Scout on to paper-trade automatically.";
-    if (state.mode === "LIVE_WITH_CONFIRM") {
-      return state.liveOrdersEnabled
-        ? `Live confirm: review ${setup.symbol}, type the confirmation phrase, then Transmit Live.`
-        : "Live confirm selected, but server live orders are locked. Start with start_live_dashboard.ps1.";
-    }
-    if (state.mode === "FULL_AUTO") {
-      return state.fullAutoEnabled
-        ? "Full auto armed: Auto Scout can place this if every gate still passes."
-        : "Full auto is disabled. Start with start_full_auto_dashboard.ps1 only when you intentionally want automation.";
-    }
-    return "Alert only: switch to Paper or Live confirm when you want the app to act.";
-  }
-
-  function workflowCard(id, label, value, status) {
-    const node = document.getElementById(id);
-    if (!node) return;
-    node.className = status || "";
-    node.innerHTML = `<span>${esc(label)}</span><strong>${esc(value)}</strong>`;
-  }
-
-  function renderWorkflow() {
-    const setup = selectedSetup();
-    const readiness = setup ? ibkrReadiness(setup) : { ok: false, reason: "select setup" };
-    const kill = killSwitchReasons();
-    workflowCard("step-universe", "1. Choose stocks", state.universe.length ? `${state.universe.length} symbols` : "add symbols", state.universe.length ? "pass" : "warn");
-    workflowCard("step-data", "2. Load data", state.data.length ? dataSourceLabel() : "needs data", state.ibkr.connected || state.dataSource === "research" ? "pass" : "warn");
-    workflowCard("step-review", "3. Review setup", setup ? `${setup.symbol} ${setup.label}` : "select trade", setup ? "pass" : "warn");
-    workflowCard("step-risk", "4. Risk gates", kill[0] || readiness.reason, readiness.ok && !kill.length ? "pass" : "warn");
-    workflowCard("step-execute", "5. Execute", executionModeLabel(), state.mode === "ALERT_ONLY" ? "warn" : "pass");
+    if (!readiness.ok) return `Blocked: ${readiness.reason}`;
+    if (state.mode === "PAPER") return "Paper mode: Approve Paper records a simulated order.";
+    return "Alert only: switch Mode to Paper to record simulated orders.";
   }
 
   function executionModeLabel() {
-    if (state.mode === "PAPER") return "paper only";
-    if (state.mode === "LIVE_WITH_CONFIRM") return state.liveOrdersEnabled ? "live confirm" : "live locked";
-    if (state.mode === "FULL_AUTO") return state.fullAutoEnabled ? "full auto armed" : "full auto locked";
-    return "alerts only";
-  }
-
-  function renderIbkrAccounts() {
-    const select = document.getElementById("ibkr-account");
-    if (!select) return;
-    const current = state.ibkr.accountId;
-    const options = state.ibkr.accounts.map((account) => {
-      const id = account.id || account.accountId || account.accountID || account.acctId || account.account || "";
-      const label = account.accountTitle || account.displayName || account.alias || id;
-      return `<option value="${esc(id)}">${esc(label)}</option>`;
-    }).join("");
-    select.innerHTML = `<option value="">${state.ibkr.accounts.length ? "Select account" : "Not synced"}</option>${options}`;
-    select.value = current;
-  }
-
-  function ibkrDiagnosticsHtml() {
-    const diag = state.ibkr.diagnostics;
-    if (!diag) return state.ibkr.error ? table(["IBKR status"], [[state.ibkr.error]]) : "";
-    return `
-      ${table(["IBKR doctor"], [[diag.summary], ...(diag.nextSteps || []).map((step) => [step])])}
-      ${table(["Service", "Port", "State"], (diag.ports || []).map((row) => [row.configured ? `${row.service} *` : row.service, row.port, row.listening ? "listening" : row.error || "closed"]))}
-      ${(diag.processes || []).length ? table(["Process", "Window"], diag.processes.map((row) => [row.name, row.title || row.path || "-"])) : ""}
-    `;
-  }
-
-  function renderIbkrDiagnosticsPanel() {
-    const target = document.getElementById("ibkr-diagnostics");
-    if (target) target.innerHTML = ibkrDiagnosticsHtml();
+    return state.mode === "PAPER" ? "paper" : "alerts only";
   }
 
   function parseUniverse(text) {
@@ -1665,10 +1510,6 @@
       .map((symbol) => symbol.replace(/[^A-Z0-9.\-]/g, ""))
       .filter(Boolean)
       .filter((symbol) => !BENCHMARKS.has(symbol)))];
-  }
-
-  function requiredSymbols() {
-    return [...new Set([...state.universe, "SPY", "QQQ", "XLK", "XLF", "XLE"])];
   }
 
   function applyUniverse() {
@@ -1702,21 +1543,6 @@
     render();
   }
 
-  async function toggleLiveQuotes() {
-    state.liveQuotes = !state.liveQuotes;
-    if (state.liveQuotes) {
-      state.journal.unshift(journalLine("Live quote polling enabled at 1 second", "IBKR"));
-      await syncIbkr();
-      clearInterval(state.liveTimer);
-      state.liveTimer = setInterval(refreshLiveQuotes, 1000);
-    } else {
-      clearInterval(state.liveTimer);
-      state.liveTimer = null;
-      state.journal.unshift(journalLine("Live quote polling disabled", "IBKR"));
-    }
-    render();
-  }
-
   function toggleAutoScout() {
     state.autoScout = !state.autoScout;
     state.autoScoutSeen.clear();
@@ -1725,33 +1551,10 @@
     render();
   }
 
-  async function refreshLiveQuotes() {
-    if (!state.liveQuotes || state.quotePollInFlight) return;
-    state.quotePollInFlight = true;
-    try {
-      if (!state.ibkr.connected) await syncIbkr();
-      else {
-        await resolveUniverseConids();
-        await applyIbkrSnapshots();
-        markOpenOrdersToMarket();
-        state.ibkr.lastSync = new Date().toLocaleTimeString();
-        if (state.autoScout) runAutoScout();
-        render();
-      }
-    } catch (error) {
-      state.ibkr.status = "Quote error";
-      state.ibkr.error = error.message;
-    } finally {
-      state.quotePollInFlight = false;
-    }
-  }
-
   function markOpenOrdersToMarket() {
     const remaining = [];
     state.orders.forEach((order) => {
-      if (String(order.status || "").startsWith("live_")) return remaining.push(order);
-      const quote = state.ibkr.quotes[order.symbol];
-      const price = quote?.last || order.metric?.price || order.entry;
+      const price = state.analysis.metrics.find((metric) => metric.symbol === order.symbol)?.price || order.entry;
       const ageDays = Math.max(0, Math.floor((Date.now() - Number(order.createdAt || order.createdAtMs || Date.now())) / 86400000));
       let exitReason = "";
       if (price <= order.stop) exitReason = "stop";
@@ -1821,7 +1624,7 @@
   }
 
   function bestReadySetup() {
-    return state.analysis.setups.find((setup) => setup.status !== "REJECT" && ibkrReadiness(setup).ok)
+    return state.analysis.setups.find((setup) => setup.status !== "REJECT" && tradeReadiness(setup).ok)
       || state.analysis.setups.find((setup) => setup.status !== "REJECT")
       || null;
   }
@@ -1838,8 +1641,6 @@
     if (state.killSwitch) reasons.push("manual kill switch active");
     if (state.paused) reasons.push("bot paused");
     reasons.push(...dailyLimitReasons());
-    if (state.ibkr.status === "Quote error") reasons.push("quote sync error");
-    if (state.liveQuotes && !state.ibkr.connected) reasons.push("IBKR disconnected");
     const rejected = state.analysis.setups.filter((setup) => setup.status === "REJECT").length;
     if (state.analysis.setups.length && rejected / state.analysis.setups.length > ACCOUNT.maxRejectedSetupRatio) reasons.push("too many rejected setups");
     return reasons;
@@ -2002,18 +1803,6 @@
     });
   }
 
-  function quoteQualityRows() {
-    return Object.entries(state.ibkr.quotes).map(([symbol, quote]) => [
-      symbol,
-      formatMoney(quote.last),
-      formatMoney(quote.bid),
-      formatMoney(quote.ask),
-      quote.bid && quote.ask ? formatPct((quote.ask - quote.bid) / ((quote.ask + quote.bid) / 2)) : "-",
-      quote.time || "-",
-      quote.timeMs ? `${Math.round((Date.now() - quote.timeMs) / 1000)}s` : "-"
-    ]);
-  }
-
   function researchRows() {
     return Object.entries(state.researchSnapshot?.symbols || {}).map(([symbol, row]) => [
       symbol,
@@ -2050,8 +1839,7 @@
       ["OpenAI API", state.openAiEnabled ? state.openAiModel : "off"],
       ["Universe", state.universe.join(", ")],
       ["Replay samples", replay.reduce((sum, row) => sum + row.count, 0)],
-      ["Best replay style", best ? STYLE_LABELS[best.style] : "-"],
-      ["Live orders armed", state.liveOrdersEnabled ? "Yes" : "No"]
+      ["Best replay style", best ? STYLE_LABELS[best.style] : "-"]
     ];
   }
 
@@ -2088,63 +1876,45 @@
     }
     const setup = bestReadySetup();
     if (!setup) return;
-    if (state.mode === "FULL_AUTO") {
-      const reasons = fullAutoReasons(setup);
-      if (reasons.length) {
-        state.journal.unshift(journalLine(`Full auto blocked: ${reasons[0]}`, "Auto"));
-        return;
-      }
-      if (state.autoScoutSeen.has(setup.id)) return;
-      state.autoScoutSeen.add(setup.id);
-      await submitLiveOrderFor(setup, "Full Auto", true);
-      return;
-    }
     if (state.autoScoutSeen.has(setup.id)) return;
     state.autoScoutSeen.add(setup.id);
     if (state.mode === "PAPER") {
       submitPaperOrderFor(setup, "Auto Scout");
-    } else if (state.mode === "LIVE_WITH_CONFIRM" && ACCOUNT.ibkrMode === "LIVE_CONFIRM" && ibkrReadiness(setup).ok) {
-      state.journal.unshift(journalLine(`Auto Scout queued live approval: ${setup.symbol} ${setup.label}`, "Scout"));
     } else {
       state.journal.unshift(journalLine(`Best setup: ${setup.symbol} ${setup.label}, ${setup.status}, score ${formatNumber(setup.setupScore, 0)}`, "Scout"));
     }
   }
 
-  function renderQuoteTape() {
-    const tape = document.getElementById("quote-tape");
-    if (!tape) return;
-    tape.innerHTML = state.analysis.metrics.map((metric) => {
-      const live = state.ibkr.quotes[metric.symbol]?.last;
-      return `<button type="button" class="tape-item ${metric.symbol === state.selectedSymbol ? "is-selected" : ""}" data-symbol="${metric.symbol}" aria-pressed="${metric.symbol === state.selectedSymbol}">
-        <b>${metric.symbol}</b><span class="tape-last">${formatMoney(live || metric.price)}</span><span class="${metric.ret1 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret1)}</span>
-      </button>`;
-    }).join("");
-  }
-
   function moveSelection(step) {
-    const symbols = state.analysis?.metrics.map((metric) => metric.symbol) || [];
+    const symbols = [...document.querySelectorAll("#watchlist-body tr[data-symbol]")].map((row) => row.dataset.symbol);
     if (!symbols.length) return;
     const index = symbols.indexOf(state.selectedSymbol);
     selectSymbol(symbols[(Math.max(index, 0) + step + symbols.length) % symbols.length]);
   }
 
-  function renderWatchlist() {
-    const body = document.getElementById("watchlist-body");
-    body.innerHTML = state.analysis.metrics.map((metric) => `
-      <tr class="${metric.symbol === state.selectedSymbol ? "is-selected" : ""}" data-symbol="${metric.symbol}">
-        <td><strong>${metric.symbol}</strong></td>
-        <td>${formatMoney(metric.price)}</td>
-        <td class="${metric.ret20 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret20)}</td>
-        <td>${formatNumber(metric.score, 0)}</td>
-      </tr>
-    `).join("");
-    body.querySelectorAll("tr").forEach((row) => row.addEventListener("click", () => selectSymbol(row.dataset.symbol)));
+  function symbolQuery() {
+    return (document.getElementById("symbol-search")?.value || "").trim().toUpperCase();
   }
 
-  function renderRankings() {
-    const query = (document.getElementById("symbol-search")?.value || "").trim().toUpperCase();
-    const body = document.getElementById("rankings-body");
-    if (!body) return;
+  function bindSymbolRows(body) {
+    body.querySelectorAll("tr[data-symbol]").forEach((row) => {
+      row.addEventListener("click", () => selectSymbol(row.dataset.symbol));
+      row.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        selectSymbol(row.dataset.symbol);
+      });
+    });
+  }
+
+  function watchlistSetup(symbol) {
+    const pool = state.analysis.setups.filter((setup) => setup.symbol === symbol && (state.selectedStyle === "ALL" || setup.style === state.selectedStyle));
+    return pool.find((setup) => setup.status !== "REJECT") || pool[0] || null;
+  }
+
+  function renderWatchlist() {
+    const body = document.getElementById("watchlist-body");
+    const query = symbolQuery();
     const { key, dir } = state.rankSort;
     const sign = dir === "asc" ? 1 : -1;
     document.querySelectorAll(".sortable th").forEach((th) => {
@@ -2152,75 +1922,23 @@
       if (sortKey === key) th.setAttribute("aria-sort", dir === "asc" ? "ascending" : "descending");
       else th.removeAttribute("aria-sort");
     });
-    body.innerHTML = state.analysis.metrics
+    const tone = (value) => value > 0 ? "positive" : value < 0 ? "negative" : "";
+    const metrics = state.analysis.metrics
       .filter((metric) => !query || metric.symbol.includes(query))
-      .sort((a, b) => key === "symbol" ? sign * a.symbol.localeCompare(b.symbol) : sign * ((Number(a[key]) || 0) - (Number(b[key]) || 0)))
-      .map((metric) => {
-        const setup = bestSetupFor(metric.symbol);
-        return `
-          <tr class="${metric.symbol === state.selectedSymbol ? "is-selected" : ""}" data-symbol="${metric.symbol}">
-            <td><strong>${metric.symbol}</strong></td>
-            <td>${formatMoney(metric.price)}</td>
-            <td class="${metric.ret1 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret1)}</td>
-            <td class="${metric.ret5 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret5)}</td>
-            <td class="${metric.ret20 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret20)}</td>
-            <td>${formatPct(metric.vol20)}</td>
-            <td>${formatNumber(metric.trend * 100, 0)}</td>
-            <td>${compactMoney(metric.liquidity)}</td>
-            <td><span class="mini-badge ${setup.status.toLowerCase()}">${setup.status} ${setup.label}</span></td>
-          </tr>
-        `;
-      }).join("");
-    body.querySelectorAll("tr").forEach((row) => row.addEventListener("click", () => selectSymbol(row.dataset.symbol)));
-  }
-
-  function compactMoney(value) {
-    if (value >= 1000000000) return `$${(value / 1000000000).toFixed(1)}B`;
-    if (value >= 1000000) return `$${(value / 1000000).toFixed(1)}M`;
-    return formatMoney(value);
-  }
-
-  function renderSetupList() {
-    const list = document.getElementById("setup-list");
-    const setups = state.analysis.setups
-      .filter((setup) => state.selectedStyle === "ALL" || setup.style === state.selectedStyle)
-      .slice(0, 4);
-    list.innerHTML = setups.map((setup) => `
-      <article class="setup-card ${setup.id === state.selectedSetupId ? "is-selected" : ""}" data-id="${setup.id}" data-symbol="${setup.symbol}">
-        <div class="setup-card-top">
-          <div>
-            <h3>${setup.symbol}</h3>
-            <small>${setup.label} / ${setup.side}</small>
-          </div>
-          <span class="mini-badge ${setup.status.toLowerCase()}">${setup.status}</span>
-        </div>
-        <div class="setup-stats">
-          <span><b>${formatNumber(setup.setupScore, 0)}</b> score</span>
-          <span><b>${formatPct(setup.probability, 0)}</b> prob</span>
-          <span><b>${formatMoney(setup.fees.roundTrip)}</b> fees</span>
-          <span><b>${formatNumber(setup.rewardToRisk, 1)}R</b> R/R</span>
-        </div>
-        <div class="setup-meta">
-          <span>Entry ${formatMoney(setup.entry)}</span>
-          <span>Stop ${formatMoney(setup.stop)}</span>
-          <span>Target ${formatMoney(setup.target)}</span>
-          <span>Net ${formatPct(setup.netExpectedReturn)}</span>
-        </div>
-      </article>
-    `).join("");
-    list.querySelectorAll(".setup-card").forEach((card) => {
-      card.addEventListener("click", () => {
-        state.selectedSetupId = card.dataset.id;
-        state.selectedSymbol = card.dataset.symbol;
-        render();
-      });
-    });
-  }
-
-  function bestSetupFor(symbol) {
-    return state.analysis.setups.find((setup) => setup.symbol === symbol && setup.status !== "REJECT")
-      || state.analysis.setups.find((setup) => setup.symbol === symbol)
-      || state.analysis.setups[0];
+      .sort((a, b) => key === "symbol" ? sign * a.symbol.localeCompare(b.symbol) : sign * ((Number(a[key]) || 0) - (Number(b[key]) || 0)));
+    body.innerHTML = metrics.length ? metrics.map((metric) => {
+      const setup = watchlistSetup(metric.symbol);
+      return `
+      <tr class="${metric.symbol === state.selectedSymbol ? "is-selected" : ""}" data-symbol="${metric.symbol}" tabindex="0" aria-selected="${metric.symbol === state.selectedSymbol}">
+        <td><strong>${metric.symbol}</strong></td>
+        <td>${formatPrice(metric.price)}</td>
+        <td class="${tone(metric.ret1)}">${formatSignedPct(metric.ret1)}</td>
+        <td class="${tone(metric.ret20)}">${formatSignedPct(metric.ret20)}</td>
+        <td>${formatNumber(metric.score, 0)}</td>
+        <td>${setup ? `<span class="mini-badge ${setup.status.toLowerCase()}" title="${esc(setup.label)}">${setup.status}</span> <span class="setup-style">${esc(STYLE_SHORT[setup.style] || setup.style)}</span>` : "\u2014"}</td>
+      </tr>`;
+    }).join("") : `<tr class="empty-row"><td colspan="6">${query ? `No symbol matches \u201c${esc(query)}\u201d.` : "Universe is empty: edit it below and Apply."}</td></tr>`;
+    bindSymbolRows(body);
   }
 
   function renderTicket() {
@@ -2228,62 +1946,63 @@
     if (!setup) {
       document.getElementById("ticket-status").textContent = "NO SETUP";
       document.getElementById("ticket-status").className = "status-badge reject";
-      document.getElementById("ticket-body").innerHTML = `<div class="empty">No setup available. Add symbols to the universe, sync IBKR, or import CSV/history bars.</div>`;
+      document.getElementById("ticket-body").innerHTML = `<div class="empty">No setup available. Add symbols to the universe or import a CSV of daily bars.</div>`;
       document.getElementById("paper-order").disabled = true;
-      document.getElementById("queue-live").disabled = true;
+      document.getElementById("paper-order").textContent = "Approve Paper";
       document.getElementById("copy-plan").disabled = true;
       document.getElementById("export-plan").disabled = true;
+      document.getElementById("ticket-symbol").textContent = "";
+      document.getElementById("ticket-action-note").textContent = "Execution blocked: no setup.";
       return;
     }
-    const readiness = ibkrReadiness(setup);
+    const readiness = tradeReadiness(setup);
     const status = document.getElementById("ticket-status");
     status.textContent = readiness.status;
     status.className = `status-badge ${readiness.statusClass}`;
-    document.getElementById("ibkr-readiness").textContent = readiness.status;
-    document.getElementById("ibkr-readiness").className = `status-badge ${readiness.statusClass}`;
-    const quoteText = state.ibkr.quotes[setup.symbol]
-      ? `${formatMoney(state.ibkr.quotes[setup.symbol].last)} bid ${formatMoney(state.ibkr.quotes[setup.symbol].bid)} ask ${formatMoney(state.ibkr.quotes[setup.symbol].ask)}`
-      : "not synced";
+    document.getElementById("ticket-symbol").textContent = `/ ${setup.symbol}`;
+    const metric = setup.metric || state.analysis.metrics.find((item) => item.symbol === setup.symbol);
+    const demo = state.dataSource === "demo";
+    const action = setup.side === "LONG" ? "BUY" : "SELL";
+    const tif = setup.style === "DAY_TRADE" ? "DAY" : "GTC";
+    const verdictClass = readiness.ok ? readiness.statusClass : "reject";
+    const verdictText = readiness.ok
+      ? `${setup.status} · ${readiness.reason} · manual review required`
+      : `${setup.status === "REJECT" ? "REJECT" : "BLOCKED"} · ${readiness.reason}`;
+    const sideClass = action === "BUY" ? "buy" : "sell";
     document.getElementById("ticket-body").innerHTML = `
-      <div class="ticket-hero">
-        <div>
-          <span>${setup.side} / ${setup.label}</span>
-          <strong>${setup.symbol}</strong>
-          <small>${setup.marketRegime} market / ${setup.status}</small>
+      <div class="ticket-quote">
+        <div><b>${setup.symbol}</b><small>${esc(setup.label)} \u00b7 ${esc(setup.marketRegime)}</small></div>
+        <div class="ticket-last"><b>${formatPrice(metric?.price)}</b><small class="${demo ? "is-demo" : ""}">${demo ? "DEMO close" : "last close"}</small></div>
+      </div>
+      <div class="side-toggle" role="group" aria-label="Side (set by the plan)">
+        <span class="buy ${action === "BUY" ? "is-on" : ""}">BUY</span><span class="sell ${action === "SELL" ? "is-on" : ""}">SELL</span>
+      </div>
+      <div class="order-grid" aria-label="Planned order (read-only)">
+        <div class="order-field"><span>Quantity</span><output>${setup.shares}</output></div>
+        <div class="order-field"><span>Order Type</span><output>LMT</output></div>
+        <div class="order-field"><span>Lmt Price</span><output>${formatPrice(setup.entry)}</output></div>
+        <div class="order-field"><span>Time in Force</span><output>${tif}</output></div>
+        <div class="order-field"><span>Profit Taker</span><output class="positive">${formatPrice(setup.target)}</output></div>
+        <div class="order-field"><span>Stop Loss</span><output class="negative">${formatPrice(setup.stop)}</output></div>
+      </div>
+      <div class="ticket-grid ticket-cost">
+        ${kv("Est. value", formatPrice(setup.positionValue))}
+        ${kv("Est. commission", formatPrice(setup.fees.buyFee))}
+        ${kv("Max loss at stop", `${formatPrice(setup.riskDollars)} (${formatPct(setup.accountRiskPct)})`)}
+        ${kv("Reward / risk", `${formatNumber(setup.rewardToRisk, 1)} : 1`)}
+      </div>
+      <div class="ticket-verdict ${verdictClass}" role="status">${esc(verdictText)}</div>
+      ${readiness.reasons.length > 1 ? `<div class="reason-list">${readiness.reasons.slice(1).map((reason) => `<span>${esc(reason)}</span>`).join("")}</div>` : ""}
+      <details class="ticket-details">
+        <summary>Economics</summary>
+        <div class="ticket-grid compact">
+          ${kv("Round-trip fees", `${formatPrice(setup.fees.roundTrip)} (${formatPct(setup.fees.dragPct)})`)}
+          ${kv("Gross edge", formatPct(setup.expectedReturn))}
+          ${kv("Net edge", formatPct(setup.netExpectedReturn))}
+          ${kv("Probability", formatPct(setup.probability))}
+          ${kv("Confidence", formatPct(setup.confidence))}
         </div>
-        <div class="ticket-entry">
-          <span>Entry</span>
-          <strong>${formatMoney(setup.entry)}</strong>
-        </div>
-      </div>
-      <div class="ticket-section-title">Trade plan</div>
-      <div class="ticket-quick">
-        <span><b>${formatMoney(setup.stop)}</b> stop</span>
-        <span><b>${formatMoney(setup.target)}</b> target</span>
-        <span><b>${setup.shares}</b> shares</span>
-        <span><b>${formatMoney(setup.fees.roundTrip)}</b> fees</span>
-        <span><b>${formatNumber(setup.rewardToRisk, 1)}R</b> reward</span>
-      </div>
-      <div class="ticket-section-title">Economics</div>
-      <div class="ticket-grid compact">
-        ${kv("Position", formatMoney(setup.positionValue))}
-        ${kv("Risk", `${formatMoney(setup.riskDollars)} (${formatPct(setup.accountRiskPct)})`)}
-        ${kv("Reward/Risk", `${formatNumber(setup.rewardToRisk)}R`)}
-        ${kv("Fees", `${formatMoney(setup.fees.roundTrip)} (${formatPct(setup.fees.dragPct)})`)}
-        ${kv("Gross edge", formatPct(setup.expectedReturn))}
-        ${kv("Net edge", formatPct(setup.netExpectedReturn))}
-        ${kv("Probability", formatPct(setup.probability))}
-        ${kv("Confidence", formatPct(setup.confidence))}
-      </div>
-      <div class="ticket-section-title">Execution readiness</div>
-      <div class="ticket-grid compact">
-        ${kv("Market", setup.marketRegime)}
-        ${kv("Day trading", dayTradingAllowed() ? "eligible" : "blocked")}
-        ${kv("IBKR mode", ACCOUNT.ibkrMode)}
-        ${kv("Quote", quoteText)}
-        ${kv("Readiness", readiness.reason)}
-      </div>
-      ${readiness.reasons.length ? `<div class="reason-list">${readiness.reasons.map((reason) => `<span>${esc(reason)}</span>`).join("")}</div>` : ""}
+      </details>
       <details class="ticket-details">
         <summary>Gate results</summary>
         <div class="gate-list">
@@ -2296,42 +2015,31 @@
         </div>
       </details>
       <details class="ticket-details">
-        <summary>IBKR order plan</summary>
-        <pre class="plan-block">${ibkrOrderPlan(setup)}</pre>
+        <summary>Order plan</summary>
+        <pre class="plan-block">${esc(orderPlanText(setup))}</pre>
       </details>
     `;
+    const paperButton = document.getElementById("paper-order");
+    paperButton.textContent = `Paper ${action} ${setup.shares} ${setup.symbol} LMT ${formatPrice(setup.entry)}`;
+    paperButton.classList.toggle("is-sell", sideClass === "sell");
     const canSubmit = readiness.ok && !state.paused;
     document.getElementById("paper-order").disabled = !canSubmit || state.mode === "ALERT_ONLY";
-    document.getElementById("queue-live").disabled = !canSubmit || state.mode !== "LIVE_WITH_CONFIRM" || ACCOUNT.ibkrMode !== "LIVE_CONFIRM";
-    document.getElementById("live-submit").disabled = !canSubmit || !state.liveOrdersEnabled || state.mode !== "LIVE_WITH_CONFIRM" || ACCOUNT.ibkrMode !== "LIVE_CONFIRM";
     document.getElementById("copy-plan").disabled = !setup;
     document.getElementById("export-plan").disabled = !setup;
+    document.getElementById("ticket-action-note").textContent = decisionActionText(setup, readiness);
   }
 
-  function ibkrReadiness(setup) {
+  function tradeReadiness(setup) {
     if (!setup) return { ok: false, status: "NO SETUP", statusClass: "reject", reason: "no analyzed setup", reasons: ["no analyzed setup"] };
     const reasons = [];
-    const liveIntent = state.mode === "LIVE_WITH_CONFIRM" || state.mode === "FULL_AUTO" || ACCOUNT.ibkrMode === "LIVE_CONFIRM";
     if (setup.style === "DAY_TRADE" && !dayTradingAllowed()) reasons.push(`day trading blocked: account not eligible or below ${formatMoney(ACCOUNT.dayTradingMinimum)}`);
     if (setup.status === "REJECT" && setup.rejectionReason !== "dayTrading") reasons.push(`setup gate rejected: ${setup.rejectionReason || "risk gate"}`);
     if (setup.shares < 1) reasons.push("position size is zero");
     if (setup.positionValue > ACCOUNT.buyingPower) reasons.push("not enough buying power");
     reasons.push(...dailyLimitReasons());
     if (state.paused) reasons.push("bot paused");
-    if (state.mode === "FULL_AUTO" && !state.fullAutoEnabled) reasons.push("full auto server lock is off");
-    if (liveIntent && !state.ibkr.connected) reasons.push("IBKR Gateway not connected/authenticated");
-    if (liveIntent && !state.ibkr.accountId) reasons.push("no IBKR account selected");
-    if (liveIntent && !state.ibkr.conids[setup.symbol]) reasons.push("IBKR contract ID not resolved");
-    if (liveIntent) {
-      const quoteReason = quoteFreshnessReason(setup.symbol);
-      if (quoteReason) reasons.push(quoteReason);
-      if (state.modelPack && modelPackAgeDays() > MODEL_PACK_MAX_AGE_DAYS) reasons.push("model pack stale");
-      if (!researchForSymbol(setup.symbol) || researchAgeMinutes() > RESEARCH_MAX_AGE_MINUTES) reasons.push("market context stale");
-      const warmup = paperFirstReason(setup);
-      if (warmup) reasons.push(warmup);
-    }
-    if (state.positions.some((position) => position.symbol === setup.symbol && Math.abs(position.quantity) > 0)) reasons.push("existing IBKR position in symbol");
-    if (state.ibkrOpenOrders.some((order) => order.symbol === setup.symbol)) reasons.push("existing IBKR open order in symbol");
+    if (state.positions.some((position) => position.symbol === setup.symbol && Math.abs(position.quantity) > 0)) reasons.push("existing position in symbol");
+    if (state.openOrders.some((order) => order.symbol === setup.symbol)) reasons.push("existing open order in symbol");
     if (setup.metric.spreadBps > ACCOUNT.maxSpreadBps) reasons.push("spread too wide");
     if (setup.metric.slippageBps > ACCOUNT.maxSlippageBps) reasons.push("slippage too high");
     if (setup.style !== "DAY_TRADE" && setup.marketRegime === "PANIC") reasons.push("market regime panic");
@@ -2342,19 +2050,15 @@
     if (setup.status === "REDUCE") {
       return { ok: true, status: "READY REDUCED", statusClass: "reduce", reason: "passes with reduced sizing", reasons: [] };
     }
-    return { ok: true, status: "READY", statusClass: "pass", reason: "all IBKR checks pass", reasons: [] };
+    return { ok: true, status: "READY", statusClass: "pass", reason: "all checks pass", reasons: [] };
   }
 
-  function ibkrOrderPlan(setup) {
+  function orderPlanText(setup) {
     const action = setup.side === "LONG" ? "BUY" : "SELL";
     const exitAction = action === "BUY" ? "SELL" : "BUY";
     const tif = setup.style === "DAY_TRADE" ? "DAY" : "GTC";
-    const conid = state.ibkr.conids[setup.symbol] || "unresolved";
     return [
-      "IBKR manual bracket plan",
-      `Account mode: ${ACCOUNT.ibkrMode}`,
-      `Account: ${state.ibkr.accountId || "not selected"}`,
-      `Conid: ${conid}`,
+      "Manual bracket order plan",
       `Parent: ${action} ${setup.shares} ${setup.symbol} STK SMART USD LMT ${formatNumber(setup.entry)}`,
       `Profit taker: ${exitAction} ${setup.shares} ${setup.symbol} LMT ${formatNumber(setup.target)}`,
       `Stop loss: ${exitAction} ${setup.shares} ${setup.symbol} STP ${formatNumber(setup.stop)}`,
@@ -2365,7 +2069,7 @@
       `Estimated sell fee: ${formatMoney(setup.fees.sellFee)}`,
       `Estimated round-trip fees: ${formatMoney(setup.fees.roundTrip)} / ${formatPct(setup.fees.dragPct)} drag`,
       `Expected after fees: ${formatPct(setup.netExpectedReturn)}`,
-      "Review inside TWS before transmitting."
+      "Stock Lab does not send orders. Review and place it in your broker yourself."
     ].join("\n");
   }
 
@@ -2375,48 +2079,9 @@
     const tif = setup.style === "DAY_TRADE" ? "DAY" : "GTC";
     return [
       ["role", "action", "symbol", "secType", "exchange", "currency", "orderType", "quantity", "limitPrice", "stopPrice", "estimatedFee", "timeInForce", "transmit", "notes"],
-      ["parent_entry", action, setup.symbol, "STK", "SMART", "USD", "LMT", setup.shares, formatNumber(setup.entry), "", formatNumber(setup.fees.buyFee), tif, "false", "Review in TWS"],
+      ["parent_entry", action, setup.symbol, "STK", "SMART", "USD", "LMT", setup.shares, formatNumber(setup.entry), "", formatNumber(setup.fees.buyFee), tif, "false", "Review in your broker"],
       ["profit_target", exitAction, setup.symbol, "STK", "SMART", "USD", "LMT", setup.shares, formatNumber(setup.target), "", formatNumber(setup.fees.sellFee), tif, "false", "Attached exit"],
       ["stop_loss", exitAction, setup.symbol, "STK", "SMART", "USD", "STP", setup.shares, "", formatNumber(setup.stop), formatNumber(setup.fees.sellFee), tif, "false", "Attached exit"]
-    ];
-  }
-
-  function ibkrLiveOrders(setup) {
-    const conid = Number(state.ibkr.conids[setup.symbol]);
-    const action = setup.side === "LONG" ? "BUY" : "SELL";
-    const exitAction = action === "BUY" ? "SELL" : "BUY";
-    const tif = setup.style === "DAY_TRADE" ? "DAY" : "GTC";
-    const oid = `SPA-${setup.symbol}-${Date.now()}`;
-    return [
-      {
-        conid,
-        side: action,
-        orderType: "LMT",
-        price: Number(formatNumber(setup.entry)),
-        quantity: setup.shares,
-        tif,
-        cOID: oid
-      },
-      {
-        conid,
-        side: exitAction,
-        orderType: "LMT",
-        price: Number(formatNumber(setup.target)),
-        quantity: setup.shares,
-        tif,
-        parentId: oid,
-        cOID: `${oid}-TP`
-      },
-      {
-        conid,
-        side: exitAction,
-        orderType: "STP",
-        auxPrice: Number(formatNumber(setup.stop)),
-        quantity: setup.shares,
-        tif,
-        parentId: oid,
-        cOID: `${oid}-SL`
-      }
     ];
   }
 
@@ -2427,19 +2092,19 @@
 
   function copyOrderPlan() {
     const setup = selectedSetup();
-    const text = ibkrOrderPlan(setup);
+    const text = orderPlanText(setup);
     if (navigator.clipboard) {
       navigator.clipboard.writeText(text)
         .then(() => {
-          state.journal.unshift(journalLine(`Copied IBKR plan for ${setup.symbol}`, "IBKR"));
+          state.journal.unshift(journalLine(`Copied order plan for ${setup.symbol}`, "Plan"));
           renderBlotter();
         })
         .catch(() => {
-          state.journal.unshift(journalLine("Clipboard copy failed; use the visible ticket plan", "IBKR"));
+          state.journal.unshift(journalLine("Clipboard copy failed; use the visible ticket plan", "Plan"));
           renderBlotter();
         });
     } else {
-      state.journal.unshift(journalLine("Clipboard unavailable; use the visible ticket plan", "IBKR"));
+      state.journal.unshift(journalLine("Clipboard unavailable; use the visible ticket plan", "Plan"));
       renderBlotter();
     }
   }
@@ -2451,12 +2116,12 @@
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `ibkr_trade_plan_${setup.symbol}_${setup.style}.csv`;
+    link.download = `trade_plan_${setup.symbol}_${setup.style}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    state.journal.unshift(journalLine(`Exported IBKR review CSV for ${setup.symbol}`, "IBKR"));
+    state.journal.unshift(journalLine(`Exported order plan CSV for ${setup.symbol}`, "Plan"));
     renderBlotter();
   }
 
@@ -2473,22 +2138,13 @@
     const openRisk = totalOpenRisk();
     document.getElementById("risk-panel").innerHTML = [
       kv("Approved setups", approved.length),
-      kv("Open orders", state.orders.length),
-      kv("IBKR positions", state.positions.length),
-      kv("IBKR open orders", state.ibkrOpenOrders.length),
-      kv("Worst stop risk", formatPct(ACCOUNT.equity ? openRisk / ACCOUNT.equity : 0)),
-      kv("Buying power", formatMoney(ACCOUNT.buyingPower)),
-      kv("Day P/L", formatMoney(ACCOUNT.dayPL)),
+      kv("Open paper orders", state.orders.length),
+      kv("Open stop risk", formatPct(ACCOUNT.equity ? openRisk / ACCOUNT.equity : 0)),
       kv("Max loss/day", formatMoney(dailyLossLimitDollars())),
-      kv("Profit target/day", ACCOUNT.dailyProfitTargetDollars ? formatMoney(ACCOUNT.dailyProfitTargetDollars) : "Off"),
-      kv("Max profit/day", ACCOUNT.dailyMaxProfitDollars ? formatMoney(ACCOUNT.dailyMaxProfitDollars) : "Off"),
-      kv("Full auto", state.fullAutoEnabled ? `Armed ${state.autoTradeCount}/${ACCOUNT.maxAutoTradesPerDay}` : "Locked"),
-      kv("Day trading", dayTradingAllowed() ? "Eligible" : `Blocked below ${formatMoney(ACCOUNT.dayTradingMinimum)}`),
-      kv("Fee plan", ACCOUNT.commissionPlan === "IBKR_LITE" ? "IBKR Lite est." : `$${formatNumber(ACCOUNT.commissionPerShare, 3)} / share, ${formatMoney(ACCOUNT.minCommission)} min`),
       kv("Max position", formatPct(ACCOUNT.maxPositionWeight)),
       kv("Max spread", `${ACCOUNT.maxSpreadBps} bps`),
-      kv("Regime score", formatPct(state.analysis.regime.score)),
-      kv("Paused", state.paused ? "Yes" : "No")
+      kv("Day trading", dayTradingAllowed() ? "Eligible" : "Blocked"),
+      kv("Fees", ACCOUNT.commissionPlan === "ZERO" ? "Commission-free" : `$${formatNumber(ACCOUNT.commissionPerShare, 3)}/sh, ${formatMoney(ACCOUNT.minCommission)} min`)
     ].join("");
   }
 
@@ -2503,6 +2159,11 @@
       group.classList.toggle("is-open", open);
       group.querySelector(".tab-group-label")?.setAttribute("aria-expanded", String(open));
     });
+    const collapsed = Boolean(state.dockCollapsed) && document.body.dataset.view !== "hub";
+    document.getElementById("analysis-hub").classList.toggle("is-collapsed", collapsed);
+    const dockToggle = document.getElementById("dock-toggle");
+    dockToggle.textContent = collapsed ? "Expand" : "Collapse";
+    dockToggle.setAttribute("aria-expanded", String(!collapsed));
     const target = document.getElementById("blotter-content");
     if (state.activeTab === "orders") {
       target.innerHTML = state.orders.length ? table(["Time", "Symbol", "Style", "Shares", "Entry", "Fees", "Stop", "Status"], state.orders.map((order) => [
@@ -2518,7 +2179,7 @@
         formatPct(setup.expectedReturn),
         formatMoney(setup.fees.roundTrip),
         formatPct(setup.netExpectedReturn),
-        ibkrReadiness(setup).reason
+        tradeReadiness(setup).reason
       ]);
       target.innerHTML = table(["Symbol", "Style", "Gate", "Score", "Prob", "Expected", "Fees", "Net", "Readiness"], rows);
     } else if (state.activeTab === "strategy") {
@@ -2604,7 +2265,7 @@
     } else if (state.activeTab === "prediction") {
       target.innerHTML = predictionRows().length
         ? table(["Symbol", "Style", "Prob", "Expected", "Actual", "Error", "MFE", "MAE", "Hit"], predictionRows())
-        : `<div class="empty">No closed trades yet. Prediction-vs-reality starts after paper/live-small trades close.</div>`;
+        : `<div class="empty">No closed trades yet. Prediction-vs-reality starts after paper trades close.</div>`;
     } else if (state.activeTab === "validator") {
       const validationRows = Object.keys(STYLE_CONFIG).map((style) => {
         const stats = strategyStats(style);
@@ -2625,7 +2286,7 @@
         ${table(["Weak node", "Trades", "Win", "Expectancy", "P/L"], learningGraphRows("nodes", "worst"))}
         ${table(["Best edge", "Trades", "Win", "Expectancy", "P/L"], learningGraphRows("edges", "best"))}
         ${table(["Weak edge", "Trades", "Win", "Expectancy", "P/L"], learningGraphRows("edges", "worst"))}
-      ` : `<div class="empty">Learning graph is warming up. Close paper/live trades first; then nodes and edges will start gating similar setups.</div>`;
+      ` : `<div class="empty">Learning graph is warming up. Close paper trades first; then nodes and edges will start gating similar setups.</div>`;
     } else if (state.activeTab === "works") {
       target.innerHTML = table(["Style", "Trades", "Win", "Expectancy", "Profit factor"], whatWorksRows());
     } else if (state.activeTab === "fails") {
@@ -2645,8 +2306,7 @@
           ["Strategy changes", "Changing an evidence-producing rule starts a new evidence lane"],
           ["Stock selection", "Exclude only for predeclared liquidity, spread, data, corporate-action, or broker constraints"],
           ["News", "Execution veto or size reduction only; never creates a trade signal"],
-          ["Live use", "Blocked until the exact unchanged plan passes prospective paper validation"],
-          ["Scaling", "Manual confirmation first; increase capital only after reconciled live evidence"]
+          ["Execution", "Paper only: Stock Lab never sends orders to a broker"]
         ])}
       `;
     } else if (state.activeTab === "attribution") {
@@ -2660,26 +2320,7 @@
         ? table(["Symbol", "Action", "Price", "SMA50", "SMA200", "RSI14", "Rel 20D", "News", "Reasons"], researchRows())
         : `<div class="empty">No market context snapshot yet.</div>`;
     } else if (state.activeTab === "exposure") {
-      target.innerHTML = `${table(["Symbol", "Sector", "Volatility", "Avg corr", "Drawdown"], exposureRows())}${table(["Symbol", "Last", "Bid", "Ask", "Spread", "Quote time", "Age"], quoteQualityRows())}${table(["Symbol", "Style", "Expected fill", "Actual fill", "Slippage"], slippageRows())}`;
-    } else if (state.activeTab === "ibkr") {
-      const setup = selectedSetup();
-      const readiness = ibkrReadiness(setup);
-      const diagHtml = ibkrDiagnosticsHtml();
-      target.innerHTML = `
-        <div class="health-grid">
-          <div class="health-card"><span>Readiness</span><strong>${readiness.status}</strong></div>
-          <div class="health-card"><span>Gateway</span><strong>${state.ibkr.status}</strong></div>
-          <div class="health-card"><span>Account</span><strong>${state.ibkr.accountId || "-"}</strong></div>
-          <div class="health-card"><span>Conid</span><strong>${setup ? state.ibkr.conids[setup.symbol] || "-" : "-"}</strong></div>
-          <div class="health-card"><span>IBKR quotes</span><strong>${Object.keys(state.ibkr.quotes).length}</strong></div>
-          <div class="health-card"><span>Imported positions</span><strong>${state.positions.length}</strong></div>
-          <div class="health-card"><span>Open orders</span><strong>${state.ibkrOpenOrders.length}</strong></div>
-          <div class="health-card"><span>Last sync</span><strong>${state.ibkr.lastSync || "-"}</strong></div>
-          <div class="health-card"><span>Error</span><strong>${state.ibkr.error || "None"}</strong></div>
-        </div>
-        ${diagHtml}
-        ${readiness.reasons.length ? table(["Blocking reason"], readiness.reasons.map((reason) => [reason])) : `<div class="empty">Selected setup is ready for manual IBKR review.</div>`}
-      `;
+      target.innerHTML = `${table(["Symbol", "Sector", "Volatility", "Avg corr", "Drawdown"], exposureRows())}${table(["Symbol", "Style", "Expected fill", "Actual fill", "Slippage"], slippageRows())}`;
     } else if (state.activeTab === "health") {
       const rejected = state.analysis.setups.filter((setup) => setup.status === "REJECT").length;
       target.innerHTML = `
@@ -2688,16 +2329,12 @@
           <div class="health-card"><span>Latest date</span><strong>${state.analysis.latestDate}</strong></div>
           <div class="health-card"><span>Rejected setups</span><strong>${rejected}</strong></div>
           <div class="health-card"><span>Model state</span><strong>Heuristic MVP</strong></div>
-          <div class="health-card"><span>Live orders</span><strong>${state.liveOrdersEnabled ? "Armed" : "Disabled"}</strong></div>
-          <div class="health-card"><span>Full auto</span><strong>${state.fullAutoEnabled ? `Armed ${state.autoTradeCount}/${ACCOUNT.maxAutoTradesPerDay}` : "Locked"}</strong></div>
           <div class="health-card"><span>State store</span><strong>${state.serverStore ? "Server" : "Browser"}</strong></div>
           <div class="health-card"><span>Audit events</span><strong>${state.auditCount}</strong></div>
-          <div class="health-card"><span>Broker trades</span><strong>${state.ibkrTrades.length}</strong></div>
           <div class="health-card"><span>Last save</span><strong>${state.lastStateSave || "-"}</strong></div>
           <div class="health-card"><span>Kill switch</span><strong>${killSwitchReasons()[0] || "Clear"}</strong></div>
           <div class="health-card"><span>Event blocks</span><strong>${state.eventBlocklist.length}</strong></div>
           <div class="health-card"><span>Calibration buckets</span><strong>${calibrationBuckets().filter((bucket) => bucket.count).length}</strong></div>
-          <div class="health-card"><span>Live warmup</span><strong>${ACCOUNT.minPaperTradesForLive} closed/style</strong></div>
           <div class="health-card"><span>Graph boost min</span><strong>${ACCOUNT.minGraphTradesToBoost} matches</strong></div>
           <div class="health-card"><span>Graph reject min</span><strong>${ACCOUNT.minGraphTradesToReject} matches</strong></div>
         </div>
@@ -2708,11 +2345,17 @@
   }
 
   function table(headers, rows) {
+    // Right-align a column only when every filled cell in it reads as a number (money, %, R, x).
+    const numeric = headers.map((_, col) => {
+      const cells = rows.map((row) => String(row[col] ?? "").trim()).filter((cell) => cell && cell !== "-" && cell !== "—");
+      return cells.length > 0 && cells.every((cell) => /^[+\-−]?\$?[\d,]*\.?\d+(%|R|x|×|d)?$/.test(cell));
+    });
+    const align = (col) => numeric[col] ? ` class="num"` : "";
     return `
       <div class="analysis-table-wrap">
         <table>
-          <thead><tr>${headers.map((header) => `<th>${esc(header)}</th>`).join("")}</tr></thead>
-          <tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
+          <thead><tr>${headers.map((header, col) => `<th${align(col)}>${esc(header)}</th>`).join("")}</tr></thead>
+          <tbody>${rows.map((row) => `<tr>${row.map((cell, col) => `<td${align(col)}>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
         </table>
       </div>
     `;
@@ -2730,7 +2373,7 @@
   }
 
   function submitPaperOrderFor(setup, source) {
-    const readiness = setup ? ibkrReadiness(setup) : { ok: false };
+    const readiness = setup ? tradeReadiness(setup) : { ok: false };
     if (!setup || !readiness.ok || state.mode === "ALERT_ONLY") return;
     const order = {
       id: `PAPER-${Date.now()}`,
@@ -2750,86 +2393,6 @@
     state.journal.unshift(journalLine(`${source} paper order submitted for ${setup.symbol} ${setup.label}`, "Order"));
     saveState();
     render();
-  }
-
-  function queueLiveOrder() {
-    const setup = selectedSetup();
-    const readiness = setup ? ibkrReadiness(setup) : { ok: false };
-    if (!setup || !readiness.ok || state.mode !== "LIVE_WITH_CONFIRM" || ACCOUNT.ibkrMode !== "LIVE_CONFIRM") return;
-    state.journal.unshift(journalLine(`Live approval queued for ${setup.symbol}; no order submitted`, "Approval"));
-    saveState();
-    render();
-  }
-
-  async function submitLiveOrder() {
-    const setup = selectedSetup();
-    if (!setup) return;
-    const typed = document.getElementById("live-confirm-text").value.trim().toUpperCase();
-    if (typed !== `LIVE ${setup.symbol}`) {
-      state.journal.unshift(journalLine(`Live submit blocked: type LIVE ${setup.symbol}`, "Live"));
-      return renderBlotter();
-    }
-    return submitLiveOrderFor(setup, "Live", false);
-  }
-
-  async function submitLiveOrderFor(setup, source, auto) {
-    const readiness = setup ? ibkrReadiness(setup) : { ok: false };
-    if (!setup || !readiness.ok) return;
-    if (!state.liveOrdersEnabled) {
-      state.journal.unshift(journalLine("Live submit blocked: restart server with ENABLE_LIVE_ORDERS=1", source));
-      return renderBlotter();
-    }
-    if (auto) {
-      const autoReasons = fullAutoReasons(setup);
-      if (autoReasons.length) {
-        state.journal.unshift(journalLine(`Full auto blocked: ${autoReasons[0]}`, "Auto"));
-        return renderBlotter();
-      }
-      state.autoOrderInFlight = true;
-    }
-    try {
-      const orders = ibkrLiveOrders(setup);
-      const candidate = researchAgentCandidate(setup.symbol, setup.style);
-      const result = await apiPost("/api/ibkr/live-order", {
-        accountId: state.ibkr.accountId,
-        setupId: setup.id,
-        symbol: setup.symbol,
-        style: setup.style,
-        planId: candidate?.plan_id || "",
-        orders,
-        auto,
-        confirmation: auto ? "" : `LIVE ${setup.symbol}`
-      });
-      state.orders.unshift({
-        id: `${auto ? "AUTO" : "LIVE"}-${Date.now()}`,
-        time: new Date().toLocaleTimeString(),
-        createdAtMs: Date.now(),
-        status: auto ? "auto_live_submitted" : "live_submitted",
-        source,
-        entryDate: setup.metric?.last?.date || state.analysis.latestDate,
-        brokerResponse: result,
-        brokerClientOrderId: orders[0]?.cOID || "",
-        brokerExitIds: orders.slice(1).map((order) => order.cOID).filter(Boolean),
-        fillPrice: setup.entry,
-        plannedSlippageBps: setup.metric.slippageBps,
-        modelVersion: MODEL_VERSION,
-        ...setup,
-        features: tradeFeatures(setup),
-        learningNodes: setupLearningNodes(setup)
-      });
-      if (auto) {
-        resetAutoTradeCountIfNeeded();
-        state.autoTradeCount += 1;
-      }
-      state.journal.unshift(journalLine(`${auto ? "FULL AUTO" : "LIVE"} order submitted to IBKR for ${setup.symbol}; verify status in IBKR`, source));
-      saveState();
-      render();
-    } catch (error) {
-      state.journal.unshift(journalLine(`Live submit failed: ${error.message}`, source));
-      renderBlotter();
-    } finally {
-      if (auto) state.autoOrderInFlight = false;
-    }
   }
 
   function rejectSetup() {
@@ -2877,6 +2440,7 @@
         state.data = rows;
         refreshLocalResearch();
         state.analysis = analyze(rows, state.universe);
+        markOpenOrdersToMarket();
         selectBotPick();
         state.journal.unshift(journalLine(`Imported ${rows.length} rows from CSV`, "Data"));
       }
@@ -2902,278 +2466,6 @@
     return data;
   }
 
-  function ibkrPayload(result) {
-    return result && Object.prototype.hasOwnProperty.call(result, "data") ? result.data : result;
-  }
-
-  function ibkrErrorMessage(result, label = "IBKR request") {
-    const data = ibkrPayload(result);
-    const detail = result?.error || data?.error || data?.message || (typeof data === "string" ? data : "");
-    const status = Number(result?.status || 0);
-    return `${label} failed${status ? ` (${status})` : ""}${detail ? `: ${detail}` : ""}`;
-  }
-
-  function assertIbkrOk(result, label) {
-    if (!result?.ok) throw new Error(ibkrErrorMessage(result, label));
-    return result;
-  }
-
-  function ibkrStatusConnected(data) {
-    return Boolean(data?.authenticated === true && data?.connected === true && data?.competing !== true);
-  }
-
-  async function refreshIbkrDiagnostics(fallback = "") {
-    try {
-      state.ibkr.diagnostics = await apiGet("/api/ibkr/diagnostics");
-      state.ibkr.error = state.ibkr.diagnostics.summary || fallback;
-    } catch (error) {
-      state.ibkr.error = fallback || error.message;
-    }
-  }
-
-  async function syncIbkr() {
-    try {
-      state.ibkr.status = "Syncing";
-      state.ibkr.error = "";
-      render();
-      const health = await apiGet("/api/health");
-      state.liveOrdersEnabled = Boolean(health.liveOrdersEnabled);
-      state.fullAutoEnabled = Boolean(health.fullAutoEnabled);
-      const status = await apiGet("/api/ibkr/status");
-      if (!status.ok) {
-        await refreshIbkrDiagnostics(ibkrErrorMessage(status, "IBKR auth status"));
-        throw new Error(state.ibkr.error);
-      }
-      const statusData = ibkrPayload(status) || {};
-      state.ibkr.connected = ibkrStatusConnected(statusData);
-      state.ibkr.status = state.ibkr.connected ? "Connected" : "Needs login";
-      if (!state.ibkr.connected) {
-        await refreshIbkrDiagnostics("Client Portal Gateway needs login");
-        throw new Error(state.ibkr.error);
-      }
-      state.ibkr.diagnostics = null;
-
-      const accounts = assertIbkrOk(await apiGet("/api/ibkr/accounts"), "IBKR accounts");
-      state.ibkr.accounts = Array.isArray(ibkrPayload(accounts)) ? ibkrPayload(accounts) : [];
-      if (!state.ibkr.accountId && state.ibkr.accounts[0]) {
-        state.ibkr.accountId = accountIdOf(state.ibkr.accounts[0]);
-      }
-
-      if (state.ibkr.accountId) {
-        const positions = assertIbkrOk(await apiGet(`/api/ibkr/positions?accountId=${encodeURIComponent(state.ibkr.accountId)}`), "IBKR positions");
-        state.positions = normalizeIbkrPositions(ibkrPayload(positions));
-      }
-
-      const orders = assertIbkrOk(await apiGet(`/api/ibkr/orders${state.ibkr.accountId ? `?accountId=${encodeURIComponent(state.ibkr.accountId)}` : ""}`), "IBKR open orders");
-      state.ibkrOpenOrders = normalizeIbkrOrders(ibkrPayload(orders));
-      const trades = assertIbkrOk(await apiGet("/api/ibkr/trades"), "IBKR trades");
-      state.ibkrTrades = normalizeIbkrTrades(ibkrPayload(trades));
-      reconcileIbkrTrades();
-      await resolveUniverseConids();
-      await applyIbkrSnapshots();
-      state.ibkr.lastSync = new Date().toLocaleTimeString();
-      state.journal.unshift(journalLine(`IBKR synced: ${state.positions.length} positions, ${state.ibkrOpenOrders.length} open orders, ${state.ibkrTrades.length} trades`, "IBKR"));
-    } catch (error) {
-      state.ibkr.connected = false;
-      state.ibkr.status = "Offline";
-      state.ibkr.error = error.message;
-      state.journal.unshift(journalLine(`IBKR sync failed: ${error.message}`, "IBKR"));
-    }
-    render();
-  }
-
-  function accountIdOf(account) {
-    return account.id || account.accountId || account.accountID || account.acctId || account.account || "";
-  }
-
-  function symbolFromIbkr(row) {
-    const raw = row.symbol || row.ticker || row.contractDesc || row.localSymbol || row.description || row.conidex || "";
-    return String(raw).split(" ")[0].trim().toUpperCase();
-  }
-
-  function normalizeIbkrPositions(payload) {
-    const rows = Array.isArray(payload) ? payload : Array.isArray(payload?.positions) ? payload.positions : [];
-    return rows.map((row) => ({
-      symbol: symbolFromIbkr(row),
-      quantity: Number(row.position || row.quantity || row.qty || 0),
-      marketValue: Number(row.mktValue || row.marketValue || row.market_value || 0),
-      averageCost: Number(row.avgCost || row.averageCost || row.average_cost || 0),
-      conid: row.conid || row.contractId || ""
-    })).filter((row) => row.symbol);
-  }
-
-  function normalizeIbkrOrders(payload) {
-    const rows = Array.isArray(payload) ? payload : Array.isArray(payload?.orders) ? payload.orders : [];
-    return rows.map((row) => ({
-      symbol: symbolFromIbkr(row),
-      action: String(row.side || row.action || "").toUpperCase(),
-      quantity: Number(row.totalSize || row.quantity || row.qty || 0),
-      status: String(row.status || row.orderStatus || "OPEN"),
-      conid: row.conid || row.contractId || ""
-    })).filter((row) => row.symbol);
-  }
-
-  function asTimeMs(value) {
-    if (!value) return 0;
-    if (Number.isFinite(Number(value))) return Number(value);
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-
-  function normalizeSide(value) {
-    const side = String(value || "").toUpperCase();
-    if (side === "BOT" || side === "B") return "BUY";
-    if (side === "SLD" || side === "S") return "SELL";
-    return side;
-  }
-
-  function normalizeIbkrTrades(payload) {
-    const rows = Array.isArray(payload) ? payload : Array.isArray(payload?.trades) ? payload.trades : Array.isArray(payload?.data) ? payload.data : [];
-    return rows.map((row) => ({
-      symbol: symbolFromIbkr(row),
-      side: normalizeSide(row.side || row.action || row.buysell || row.transactionType),
-      quantity: Number(row.quantity || row.size || row.qty || 0),
-      price: Number(row.price || row.execution_price || row.tradePrice || row.avgPrice || 0),
-      time: row.time || row.dateTime || row.execution_time || new Date().toISOString(),
-      timeMs: asTimeMs(row.lastExecutionTime_r || row.time_r || row.time || row.dateTime || row.execution_time),
-      orderId: String(row.orderId || row.order_id || ""),
-      clientOrderId: String(row.cOID || row.order_ref || row.orderRef || row.order_reference || "")
-    })).filter((row) => row.symbol && row.price > 0);
-  }
-
-  function tradeMatchesOrder(trade, order) {
-    if (trade.symbol !== order.symbol) return false;
-    const refs = [order.brokerClientOrderId, ...(order.brokerExitIds || [])].filter(Boolean).map(String);
-    const tradeRefs = [trade.clientOrderId, trade.orderId].filter(Boolean).map(String);
-    if (refs.length && tradeRefs.length) return tradeRefs.some((ref) => refs.includes(ref));
-    const created = Number(order.createdAtMs || 0);
-    return created > 0 && trade.timeMs > 0 && trade.timeMs >= created - 60000;
-  }
-
-  function reconcileIbkrTrades() {
-    let changed = false;
-    for (const order of state.orders) {
-      if (!String(order.status || "").startsWith("live_")) continue;
-      const fills = state.ibkrTrades.filter((trade) => tradeMatchesOrder(trade, order));
-      if (!fills.length) continue;
-      const entryFill = fills.find((trade) => trade.side === "BUY") || fills[0];
-      if (entryFill && !order.brokerFillSeen) {
-        order.fillPrice = entryFill.price;
-        order.brokerFillSeen = true;
-        order.status = order.status === "live_submitted" ? "live_filled_or_working" : order.status;
-        state.journal.unshift(journalLine(`IBKR fill matched for ${order.symbol} at ${formatMoney(entryFill.price)}`, "IBKR"));
-        changed = true;
-      }
-      const exitFill = fills.find((trade) => trade.side === "SELL" && Math.abs(trade.price - order.fillPrice) > 0.0001);
-      if (exitFill) {
-        closeTrackedTrade(order, exitFill.price, "ibkr_fill");
-        order._closedByIbkr = true;
-        changed = true;
-      }
-    }
-    if (changed) {
-      state.orders = state.orders.filter((order) => !order._closedByIbkr);
-      saveState();
-    }
-  }
-
-  async function resolveUniverseConids() {
-    const symbols = requiredSymbols().slice(0, 40);
-    for (const symbol of symbols) {
-      if (state.ibkr.conids[symbol]) continue;
-      try {
-        const result = assertIbkrOk(await apiGet(`/api/ibkr/search?symbol=${encodeURIComponent(symbol)}`), `IBKR ${symbol} lookup`);
-        const rows = ibkrPayload(result);
-        const match = Array.isArray(rows) ? rows.find((row) => String(row.symbol || row.ticker || "").toUpperCase() === symbol) || rows[0] : null;
-        const conid = match && (match.conid || match.conId);
-        if (conid) state.ibkr.conids[symbol] = conid;
-      } catch {
-        // ponytail: conid lookup is advisory; readiness still blocks live auto-trading elsewhere.
-      }
-    }
-  }
-
-  async function applyIbkrSnapshots() {
-    const pairs = Object.entries(state.ibkr.conids);
-    if (!pairs.length) return;
-    const conids = pairs.map(([, conid]) => conid).join(",");
-    const result = await apiGet(`/api/ibkr/snapshot?conids=${encodeURIComponent(conids)}`);
-    if (!result.ok) {
-      state.journal.unshift(journalLine(ibkrErrorMessage(result, "IBKR snapshot"), "IBKR"));
-      return;
-    }
-    const rows = ibkrPayload(result);
-    if (!Array.isArray(rows)) return;
-    const byConid = Object.fromEntries(pairs.map(([symbol, conid]) => [String(conid), symbol]));
-    const groups = groupBySymbol(state.data);
-    rows.forEach((quote) => {
-      const conid = String(quote.conid || quote.conidEx || quote._conid || "");
-      const symbol = String(quote[55] || quote.symbol || byConid[conid] || "").toUpperCase();
-      const last = Number(quote[31] || quote.last || quote.lastPrice);
-      const bid = Number(quote[84] || quote.bid);
-      const ask = Number(quote[86] || quote.ask);
-      if (!symbol || !Number.isFinite(last) || last <= 0) return;
-      state.ibkr.quotes[symbol] = { last, bid, ask, conid, time: new Date().toLocaleTimeString(), timeMs: Date.now() };
-      const symbolRows = groups.get(symbol);
-      if (!symbolRows?.length) return;
-      const latest = symbolRows[symbolRows.length - 1];
-      latest.close = last;
-      latest.adjustedClose = last;
-      latest.high = Math.max(latest.high, last, ask || last);
-      latest.low = Math.min(latest.low, last, bid || last);
-    });
-    state.data = [...groups.values()].flat();
-    refreshLocalResearch();
-    state.analysis = analyze(state.data, state.universe);
-    selectBotPick();
-  }
-
-  function normalizeHistoryBars(symbol, payload) {
-    const data = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
-    return data.map((bar) => {
-      const time = bar.t || bar.time || bar.date;
-      const date = typeof time === "number" ? new Date(time).toISOString().slice(0, 10) : String(time || "").slice(0, 10);
-      const close = Number(bar.c ?? bar.close);
-      const open = Number(bar.o ?? bar.open ?? close);
-      const high = Number(bar.h ?? bar.high ?? Math.max(open, close));
-      const low = Number(bar.l ?? bar.low ?? Math.min(open, close));
-      const volume = Number(bar.v ?? bar.volume ?? 0);
-      return { symbol, date, open, high, low, close, adjustedClose: close, volume, sector: existingSector(symbol) };
-    }).filter((row) => row.date && row.close > 0);
-  }
-
-  function existingSector(symbol) {
-    const row = state.data.find((item) => item.symbol === symbol);
-    return row?.sector || sectorForSymbol(symbol, "IBKR");
-  }
-
-  async function fetchIbkrHistoryForUniverse() {
-    try {
-      state.journal.unshift(journalLine("Fetching IBKR daily bars for universe", "IBKR"));
-      await resolveUniverseConids();
-      const groups = groupBySymbol(state.data);
-      let imported = 0;
-      for (const symbol of state.universe) {
-        const conid = state.ibkr.conids[symbol];
-        if (!conid) continue;
-        const result = assertIbkrOk(await apiGet(`/api/ibkr/history?conid=${encodeURIComponent(conid)}&period=1y&bar=1d`), `IBKR ${symbol} history`);
-        const bars = normalizeHistoryBars(symbol, ibkrPayload(result));
-        if (bars.length) {
-          groups.set(symbol, bars);
-          imported += bars.length;
-        }
-      }
-      state.data = [...groups.values()].flat();
-      refreshLocalResearch();
-      state.analysis = analyze(state.data, state.universe);
-      selectBotPick();
-      state.journal.unshift(journalLine(`Fetched ${imported} IBKR historical bars`, "IBKR"));
-    } catch (error) {
-      state.journal.unshift(journalLine(`IBKR history fetch failed: ${error.message}`, "IBKR"));
-    }
-    render();
-  }
-
   function updateAccountInputs() {
     ACCOUNT.equity = Math.max(0, Number(document.getElementById("account-equity-input").value) || ACCOUNT.equity);
     ACCOUNT.buyingPower = Math.max(0, Number(document.getElementById("buying-power-input").value) || 0);
@@ -3181,14 +2473,12 @@
     ACCOUNT.dailyMaxLossDollars = Math.max(0, Number(document.getElementById("daily-max-loss-input").value) || 0);
     ACCOUNT.dailyProfitTargetDollars = Math.max(0, Number(document.getElementById("daily-profit-target-input").value) || 0);
     ACCOUNT.dailyMaxProfitDollars = Math.max(0, Number(document.getElementById("daily-max-profit-input").value) || 0);
-    ACCOUNT.maxAutoTradesPerDay = Math.max(0, Number(document.getElementById("max-auto-trades-input").value) || 0);
     ACCOUNT.dayTradingEligible = document.getElementById("day-trade-eligible").value === "YES";
     ACCOUNT.dayTradingMinimum = Math.max(0, Number(document.getElementById("day-trade-min-input").value) || ACCOUNT.dayTradingMinimum);
     ACCOUNT.commissionPlan = document.getElementById("commission-plan").value;
     ACCOUNT.commissionPerShare = Math.max(0, Number(document.getElementById("commission-per-share-input").value) || 0);
     ACCOUNT.minCommission = Math.max(0, Number(document.getElementById("min-commission-input").value) || 0);
-    ACCOUNT.ibkrMode = document.getElementById("ibkr-mode").value;
-    state.journal.unshift(journalLine("Updated IBKR account inputs", "IBKR"));
+    state.journal.unshift(journalLine("Updated account settings", "Account"));
     state.analysis = analyze(state.data, state.universe);
     selectBotPick();
     saveState();
@@ -3207,7 +2497,7 @@
         marketValue: Number(row.market_value || row.marketvalue || row.value || 0),
         averageCost: Number(row.average_cost || row.avg_cost || row.avgcost || 0)
       })).filter((row) => row.symbol);
-      state.journal.unshift(journalLine(`Imported ${state.positions.length} IBKR position rows`, "IBKR"));
+      state.journal.unshift(journalLine(`Imported ${state.positions.length} position rows`, "Account"));
       render();
     };
     reader.readAsText(file);
@@ -3219,13 +2509,13 @@
     const reader = new FileReader();
     reader.onload = () => {
       const rows = parseGenericCsv(String(reader.result || ""));
-      state.ibkrOpenOrders = rows.map((row) => ({
+      state.openOrders = rows.map((row) => ({
         symbol: String(row.symbol || row.ticker || row.underlying || "").trim().toUpperCase(),
         action: String(row.action || row.side || "").trim().toUpperCase(),
         quantity: Number(row.quantity || row.qty || 0),
         status: String(row.status || row.order_status || "OPEN").trim()
       })).filter((row) => row.symbol);
-      state.journal.unshift(journalLine(`Imported ${state.ibkrOpenOrders.length} IBKR open order rows`, "IBKR"));
+      state.journal.unshift(journalLine(`Imported ${state.openOrders.length} open order rows`, "Account"));
       render();
     };
     reader.readAsText(file);
@@ -3273,7 +2563,7 @@
     const sma50 = movingAverage(all, 50).slice(start);
     const setup = selectedSetup();
     const levels = setup && setup.symbol === metric.symbol
-      ? [["Entry", setup.entry, color.entry], ["Stop", setup.stop, color.down], ["Target", setup.target, color.up]].filter(([, value]) => Number.isFinite(value) && value > 0)
+      ? [["ENTRY", setup.entry, color.entry], ["STOP", setup.stop, color.down], ["TARGET", setup.target, color.up]].filter(([, value]) => Number.isFinite(value) && value > 0)
       : [];
 
     const ctx = canvas.getContext("2d");
@@ -3283,14 +2573,14 @@
     canvas.height = Math.max(1, rect.height * ratio);
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, rect.width, rect.height);
-    ctx.font = "11px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = "12px 'Segoe UI', system-ui, sans-serif";
     ctx.textBaseline = "middle";
 
-    const pad = { left: 10, right: 68, top: 30, bottom: 24 };
+    const pad = { left: 8, right: 62, top: 26, bottom: 22 };
     const hasVolume = rows.some((row) => row.volume > 0);
     const plotW = rect.width - pad.left - pad.right;
     const fullH = rect.height - pad.top - pad.bottom;
-    const volH = hasVolume ? fullH * 0.18 : 0;
+    const volH = hasVolume ? fullH * 0.22 : 0;
     const priceH = fullH - volH - (hasVolume ? 8 : 0);
     const prices = rows.flatMap((row) => [row.high, row.low]).concat(levels.map(([, value]) => value));
     let min = Math.min(...prices);
@@ -3324,6 +2614,7 @@
     rows.forEach((row, index) => {
       if (index % labelEvery !== 0) return;
       const gx = Math.round(x(index)) + 0.5;
+      if (gx < pad.left + 24) return;
       ctx.strokeStyle = color.grid;
       ctx.beginPath();
       ctx.moveTo(gx, pad.top);
@@ -3384,7 +2675,7 @@
     };
 
     // Setup levels
-    levels.forEach(([, value, stroke]) => {
+    levels.forEach(([label, value, stroke]) => {
       ctx.strokeStyle = stroke;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
@@ -3392,7 +2683,12 @@
       ctx.lineTo(pad.left + plotW, Math.round(y(value)) + 0.5);
       ctx.stroke();
       ctx.setLineDash([]);
-      axisTag(value, stroke);
+      ctx.fillStyle = stroke;
+      // Left side, clear of the OHLC readout row; fall back to the right edge when the level sits under it.
+      const underReadout = y(value) < pad.top + 24;
+      ctx.textAlign = underReadout ? "right" : "left";
+      ctx.fillText(`${label} ${formatNumber(value, 2)}`, underReadout ? pad.left + plotW - 6 : pad.left + 6, y(value) + (label === "STOP" ? 9 : -8));
+      axisTag(value, stroke, "#0b0d10");
     });
 
     // Last price tag
@@ -3427,10 +2723,6 @@
       readout.innerHTML = `<span><b>${esc(metric.symbol)}</b> ${shown.date}</span><span><b>O</b> ${formatNumber(shown.open, 2)}</span><span><b>H</b> ${formatNumber(shown.high, 2)}</span><span><b>L</b> ${formatNumber(shown.low, 2)}</span><span><b>C</b> ${formatNumber(shown.close, 2)}</span><span class="${cls}">${formatSignedPct(change)}</span>${shown.volume ? `<span><b>Vol</b> ${compactNumber(shown.volume)}</span>` : ""}`;
     }
 
-    document.getElementById("chart-title").innerHTML = `${esc(metric.symbol)} <span class="muted">${formatMoney(metric.price)}</span> <span class="${metric.ret1 >= 0 ? "positive" : "negative"}">${formatSignedPct(metric.ret1)}</span>`;
-    document.getElementById("chart-subtitle").textContent = `${metric.sector} · 20D ${formatSignedPct(metric.ret20)} · Volatility ${formatPct(metric.vol20)} · Drawdown ${formatPct(metric.drawdown)} · ${dataSourceLabel()}`;
-    document.getElementById("selected-score").textContent = `Score ${formatNumber(metric.score, 0)}`;
-    document.getElementById("selected-confidence").textContent = `Confidence ${formatPct(selectedSetup()?.confidence || 0, 0)}`;
   }
 
   function compactNumber(value) {
@@ -3448,8 +2740,6 @@
     analyze,
     marketRegime,
     buildSetup,
-    normalizeIbkrTrades,
-    asTimeMs,
     dailyLimitReasons,
     estimateSetupFees,
     rsi,

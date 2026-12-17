@@ -9,15 +9,15 @@ web
 ## Users
 Primarily one solo operator (the owner), in two situations: a quick daily check-in after the
 06:00 research run, and long sessions with the app open while the US market trades, watching
-quotes and the IBKR state. Sometimes other people (friends, a mentor, a portfolio audience)
+the desk. Sometimes other people (friends, a mentor, a portfolio audience)
 look at it and need to understand it quickly.
 
 ## Product Purpose
-Stock Lab is a local research-to-execution workstation for a fixed 20-stock US universe plus
+Stock Lab is a local research and paper-trading workstation for a fixed 20-stock US universe plus
 SPY. It shows what the market is doing, ranks setups, and carries one frozen research lane
 (`SWING_20D / low_vol_trend`) through walk-forward validation, a protected holdout, and
-prospective paper and shadow evidence. Only then can it allow a guarded, deliberately armed
-IBKR order. Success means the operator always knows what the market is doing and why the
+prospective paper and shadow evidence. It connects to no broker and sends no real orders.
+Success means the operator always knows what the market is doing and why the
 system will or will not trade, and never mistakes simulated or stale data for real data.
 
 ## Positioning
@@ -28,16 +28,14 @@ server-enforced risk gates. "No trade" is a first-class, explained outcome.
 ## Operating Context
 - Runs on Windows at `http://127.0.0.1:8787` (Node server, vanilla JS UI); localhost only.
 - The Python research agent runs daily at 06:00 and writes `execution_dashboard/data/*.json`.
-- IBKR Client Portal Gateway at `https://localhost:5000` for sync, quotes, and orders.
-- Modes: Alert only, Paper, Live confirm, Full auto (locked unless enabled by environment variable).
+- No broker connection. Modes: Alert only and Paper.
 
 ## Capabilities and Constraints
 - The first screen leads with the market: chart, rankings, regime, and news. The trade verdict
-  sits beside it, not above it.
+  sits on the order ticket beside it, not above it. One number per idea; no repeated panels.
 - Real daily OHLCV bars come from the research agent's validated fetch (`market_bars.json`).
   Simulated demo prices appear only when no real data exists, and are always labelled DEMO.
-- Live-order, full-auto, broker-risk, and research-protocol gates are server-enforced and must
-  not be weakened by UI work.
+- Research-protocol and paper-trade risk gates must not be weakened by UI work.
 - No build step or framework; plain HTML/CSS/JS served by `server.js`.
 
 ## Evidence on Hand
@@ -46,7 +44,7 @@ research_history.jsonl, market_bars.json). No paper trades have closed yet (0/30
 fabricated performance, testimonials, or returns.
 
 ## Product Principles
-1. Market first, verdict always visible.
+1. Market first, verdict always visible, nothing shown twice.
 2. Truth over polish: data source, freshness, and evidence state are always on screen.
 3. "No trade" is an answer, explained in one sentence.
 4. Safety gates are shown, never bypassed.

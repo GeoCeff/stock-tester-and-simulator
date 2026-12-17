@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "execution_dashboard/index.html"
+        ],
+        "createdAt": "2026-12-17T17:27:09.393Z",
+        "reason": "Dense trading terminal: spec \u00a7B sets 12-13px panel titles beside 12px tables; hierarchy comes from weight, case and the 20-24px numeric values."
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "execution_dashboard/styles.css"
+        ],
+        "createdAt": "2026-12-17T17:27:09.492Z",
+        "reason": "Spec \u00a7B requires selected table rows to use a blue fill plus a 2px leading accent (TWS convention); rows are square, not rounded cards."
+      }
+    ]
+  }
+}

@@ -2,6 +2,25 @@
 
 All notable public-facing changes are documented here.
 
+## [Unreleased]
+
+### Removed
+
+- All Interactive Brokers integration: the `/api/ibkr/*` proxy, Sync IBKR, live quotes, IBKR
+  history bars, gateway diagnostics, the IBKR tab, and account/contract lookup.
+- Live trading: Live confirm and Full auto modes, Queue Live / Transmit Live, the
+  `/api/ibkr/live-order` route and its server gates, and `start_live_dashboard.ps1` /
+  `start_full_auto_dashboard.ps1`. Stock Lab now records paper orders only.
+
+### Changed
+
+- Decluttered trade desk: five account totals, no quote tape, no desk-verdict card or workflow
+  strip (the ticket's verdict bar replaces them), a one-line market-context strip, one-row trade
+  ideas, eight risk rows, and no Trend/Liquidity rankings columns.
+- Fee plans are broker-neutral (`Per share` / `Commission-free`); saved IBKR plans migrate.
+- Paper orders now close against the latest daily bar on load and on CSV import, instead of only
+  while live quotes were polling.
+
 ## [2.0.0] - 2026-12-17
 
 ### Fixed

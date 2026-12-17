@@ -2,7 +2,7 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const app = require("./app.js");
-const { NEWS_TERMS, validateLocalRequest, validateLiveOrders, validateAutoOrder, acquireLiveOrderLock, releaseLiveOrderLock, validateModelPack, validateResearchAgent, validateResearchOrder, ibkrNetLiquidation, validateBrokerRisk, validateResearchContract, canonicalResearchOrders, validateIbkrOrderAcknowledgement, parseRssItems, filterRelevantNews, mergeNews, conservativeAiAction, agentNewsSnapshot, ibkrDiagnosis, ibkrStatusConnected, validMarketBars } = require("./server.js");
+const { NEWS_TERMS, validateLocalRequest, validateModelPack, validateResearchAgent, parseRssItems, filterRelevantNews, mergeNews, conservativeAiAction, agentNewsSnapshot, validMarketBars } = require("./server.js");
 
 const rows = app.generateSampleData(new Date("2026-06-19"), 260);
 const analysis = app.analyze(rows);
@@ -58,25 +58,6 @@ assert.equal(imported[0].close, 10.5);
 const healthcare = app.parseCsv("symbol,date,open,high,low,close,volume\nLLY,2026-06-18,900,920,890,915,3000000\n");
 assert.equal(healthcare[0].sector, "Healthcare");
 
-const trade = app.normalizeIbkrTrades({ data: [{ ticker: "AAPL", buysell: "BOT", qty: 3, price: 192.25, order_ref: "SPA-AAPL-1", lastExecutionTime_r: 1702317649000 }] })[0];
-assert.equal(trade.symbol, "AAPL");
-assert.equal(trade.side, "BUY");
-assert.equal(trade.clientOrderId, "SPA-AAPL-1");
-assert.equal(trade.timeMs, 1702317649000);
-
-assert.equal(validateLiveOrders([{ conid: 265598, side: "BUY", orderType: "LMT", price: 192.25, quantity: 3, tif: "DAY" }]).ok, true);
-assert.equal(validateLiveOrders([{ conid: 0, side: "BUY", orderType: "LMT", price: 192.25, quantity: 3, tif: "DAY" }]).ok, false);
-assert.equal(validateLiveOrders([{ conid: 265598, side: "BUY", orderType: "STOP_LIMIT", price: 192.25, quantity: 3, tif: "DAY" }]).ok, false);
-assert.equal(validateLiveOrders([{ conid: 265598, side: "BUY", orderType: "STOP_LIMIT", price: 192.25, auxPrice: 191.75, quantity: 3, tif: "DAY" }]).ok, true);
-assert.equal(validateAutoOrder({ auto: true }).ok, process.env.ENABLE_FULL_AUTO === "1");
-assert.equal(validateAutoOrder({ auto: "false", symbol: "AAPL", confirmation: "LIVE AAPL" }).ok, false);
-assert.equal(validateAutoOrder({ symbol: "AAPL", auto: false }).ok, false);
-assert.equal(validateAutoOrder({ symbol: "AAPL", auto: false, confirmation: "LIVE AAPL" }).ok, true);
-assert.equal(acquireLiveOrderLock(), true);
-assert.equal(acquireLiveOrderLock(), false);
-releaseLiveOrderLock();
-assert.equal(acquireLiveOrderLock(), true);
-releaseLiveOrderLock();
 const modelStyle = { enabled: false, holding_period: 0, min_probability: 0, stop_atr: 0, target_r: 0, risk_pct: 0, acceptance: { status: "reject" } };
 const modelPack = {
   schema_version: 1,
@@ -120,141 +101,6 @@ assert.equal(app.researchEvidence({
   styles: { SWING_20D: { strategy: "low_vol_trend", metrics: { holdout_exposed: true, execution_plan: { development: {}, final: { trades: 12 } } }, acceptance: { status: "pass" } } },
   paper_evidence: { status: "warming_up" }
 }).plan.development_validation.trades, 12, "published execution plans should label their final development fold consistently");
-const validatedCandidate = {
-  ...researchAgent.entries[0],
-  plan_id: "exact-plan",
-  strategy: "low_vol_trend",
-  max_hold: 5,
-  stop_atr: 2,
-  target_r: 2,
-  portfolio_slots: 20,
-  news_action: "pass",
-  news_status: "ok",
-  news_created_at: "2026-07-25T23:50:00Z"
-};
-const validatedAgent = {
-  ...researchAgent,
-  entries: [validatedCandidate],
-  styles: {
-    SWING_5D: {
-      enabled: true,
-      strategy: "low_vol_trend",
-      holding_period: 5,
-      min_probability: 0.56,
-      stop_atr: 2,
-      target_r: 2,
-      risk_pct: 0.005,
-      metrics: { holdout_exposed: true },
-      acceptance: { status: "pass" }
-    }
-  },
-  holdout: { id: "0123456789abcdef", start: "2025-01-01", end: "2026-07-24", rows: 300 },
-  paper_evidence: {
-    status: "validated",
-    validated_plans: ["exact-plan"],
-    by_plan: {
-      "exact-plan": {
-        status: "validated",
-        closed_trades: 30,
-        symbols: 5,
-        evidence_span_days: 90,
-        portfolio_slots: 20,
-        positive_symbol_ratio: 0.6,
-        expectancy: 0.001,
-        profit_factor: 1.2,
-        max_drawdown: -0.15
-      }
-    }
-  }
-};
-const approvedStyle = {
-  ...modelStyle,
-  enabled: true,
-  strategy: "low_vol_trend",
-  holding_period: 5,
-  min_probability: 0.56,
-  stop_atr: 2,
-  target_r: 2,
-  risk_pct: 0.005,
-  acceptance: { status: "pass" }
-};
-const approvedModelPack = {
-  ...modelPack,
-  created_at: validatedAgent.created_at,
-  styles: { ...modelPack.styles, SWING_5D: approvedStyle }
-};
-const researchOrder = {
-  symbol: "AAPL",
-  style: "SWING_5D",
-  planId: "exact-plan",
-  orders: [
-    { side: "BUY", orderType: "LMT", price: 200, quantity: 2, tif: "GTC", cOID: "PARENT" },
-    { side: "SELL", orderType: "LMT", price: 220, quantity: 2, tif: "GTC", parentId: "PARENT", cOID: "TARGET" },
-    { side: "SELL", orderType: "STP", auxPrice: 190, quantity: 2, tif: "GTC", parentId: "PARENT", cOID: "STOP" }
-  ]
-};
-const validationNow = Date.parse("2026-07-26T00:00:00Z");
-assert.equal(validateResearchOrder(researchOrder, validatedAgent, approvedModelPack, 100000, validationNow).ok, true);
-assert.equal(validateResearchOrder(researchOrder, { ...validatedAgent, paper_evidence: { status: "warming_up", validated_plans: [], by_plan: {} } }, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder({ ...researchOrder, planId: "other-plan" }, validatedAgent, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder(researchOrder, { ...validatedAgent, entries: [], shadow_entries: [validatedCandidate] }, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder(researchOrder, validatedAgent, approvedModelPack, 100000, Date.parse("2026-08-01T00:00:00Z")).ok, false);
-assert.equal(validateResearchOrder({ ...researchOrder, planId: "" }, validatedAgent, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder(researchOrder, { ...validatedAgent, entries: [{ ...validatedCandidate, signal_date: "2026-07-01" }] }, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder(researchOrder, { ...validatedAgent, entries: [{ ...validatedCandidate, news_created_at: "2026-07-24T00:00:00Z" }] }, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder(
-  researchOrder,
-  { ...validatedAgent, created_at: "2026-07-25T12:00:00Z", entries: [{ ...validatedCandidate, news_created_at: "2026-07-25T11:59:00Z" }] },
-  { ...approvedModelPack, created_at: "2026-07-25T12:00:00Z" },
-  100000,
-  validationNow
-).ok, false);
-assert.equal(validateResearchOrder({ ...researchOrder, orders: researchOrder.orders.map((order, index) => index === 2 ? { ...order, auxPrice: 195 } : order) }, validatedAgent, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder({ ...researchOrder, orders: researchOrder.orders.map((order) => ({ ...order, quantity: 26 })) }, validatedAgent, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder({ ...researchOrder, orders: researchOrder.orders.map((order) => ({ ...order, quantity: 51 })) }, validatedAgent, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder({ ...researchOrder, orders: researchOrder.orders.map((order) => ({ ...order, tif: "IOC" })) }, validatedAgent, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder(researchOrder, validatedAgent, approvedModelPack, NaN, validationNow).ok, false);
-assert.equal(validateResearchOrder(researchOrder, validatedAgent, { ...approvedModelPack, created_at: "2026-07-24T00:00:00Z" }, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder(researchOrder, { ...validatedAgent, data_provenance: { ...validatedAgent.data_provenance, is_demo: true } }, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder(researchOrder, validatedAgent, {
-  ...approvedModelPack,
-  styles: { ...approvedModelPack.styles, SWING_5D: { ...approvedStyle, risk_pct: 0.004 } }
-}, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder(researchOrder, { ...validatedAgent, styles: { SWING_5D: { ...validatedAgent.styles.SWING_5D, enabled: false } } }, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(validateResearchOrder(researchOrder, {
-  ...validatedAgent,
-  paper_evidence: {
-    ...validatedAgent.paper_evidence,
-    by_plan: { "exact-plan": { ...validatedAgent.paper_evidence.by_plan["exact-plan"], profit_factor: 1.19 } }
-  }
-}, approvedModelPack, 100000, validationNow).ok, false);
-assert.equal(ibkrNetLiquidation({ ok: true, data: { netliquidation: { amount: 123456.78 } } }), 123456.78);
-assert.equal(Number.isNaN(ibkrNetLiquidation({ ok: false, data: { netliquidation: { amount: 123456.78 } } })), true);
-const aaplContract = { ok: true, data: [{ conid: 265598, symbol: "AAPL", secType: "STK" }] };
-const contractOrders = researchOrder.orders.map((order) => ({ ...order, conid: 265598 }));
-assert.equal(validateResearchContract(contractOrders, "AAPL", aaplContract).ok, true);
-assert.equal(validateResearchContract(contractOrders.map((order) => ({ ...order, conid: 272093 })), "AAPL", aaplContract).ok, false);
-assert.equal(validateResearchContract(contractOrders.map((order, index) => ({ ...order, conid: index ? 272093 : 265598 })), "AAPL", aaplContract).ok, false);
-assert.equal("outsideRTH" in canonicalResearchOrders(contractOrders.map((order) => ({ ...order, outsideRTH: true })))[0], false);
-assert.equal(validateIbkrOrderAcknowledgement({ ok: true, data: [{ order_id: "123", order_status: "Submitted" }] }).ok, true);
-assert.equal(validateIbkrOrderAcknowledgement({ ok: false, error: "gateway unavailable" }).ok, false);
-assert.equal(validateIbkrOrderAcknowledgement({ ok: true, data: [{ id: "warning", message: ["Confirm order"] }] }).status, 409);
-assert.equal(validateIbkrOrderAcknowledgement({ ok: true, data: [{ status: "Success" }] }).ok, false);
-const autoBody = { auto: true, accountId: "U123", orders: [{ conid: 265598, quantity: 2, price: 200 }] };
-const autoSources = {
-  accountSummary: { ok: true, data: { netliquidation: { amount: 100000 }, availablefunds: { amount: 50000 } } },
-  pnl: { ok: true, data: { upnl: { "U123.Core": { dpl: -100, nl: 100000 } } } },
-  positions: { ok: true, data: [] },
-  openOrders: { ok: true, data: { orders: [] } },
-  quote: { ok: true, data: [{ conid: 265598, 84: 199.9, 86: 200.1 }] },
-  audit: []
-};
-assert.equal(validateBrokerRisk(autoBody, autoSources, validationNow).ok, true);
-assert.equal(validateBrokerRisk({ ...autoBody, auto: false }, { ...autoSources, pnl: { ok: true, data: { upnl: { "U123.Core": { dpl: -2000, nl: 100000 } } } } }, validationNow).ok, false);
-assert.equal(validateBrokerRisk(autoBody, { ...autoSources, accountSummary: { ok: true, data: { netliquidation: { amount: 100000 }, availablefunds: { amount: 100 } } } }, validationNow).ok, false);
-assert.equal(validateBrokerRisk(autoBody, { ...autoSources, positions: { ok: true, data: [{ conid: 265598, position: 1 }] } }, validationNow).ok, false);
-assert.equal(validateBrokerRisk({ ...autoBody, auto: false }, { ...autoSources, quote: { ok: true, data: [{ conid: 265598, 84: 199, 86: 201 }] } }, validationNow).ok, false);
-assert.equal(validateBrokerRisk(autoBody, { ...autoSources, audit: [{ type: "live_order_intent", auto: true, accountId: "U123", time: "2026-07-26T00:00:00Z" }] }, validationNow).ok, false);
 assert.equal(agentNewsSnapshot(researchAgent).symbols.AAPL.action, "pass");
 assert.equal(mergeNews({ action: "pass" }, { status: "news_unavailable", items: [], error: "offline" }).action, "news_unavailable");
 assert.equal(mergeNews({ action: "pass" }, { status: "ok", items: [{ sentiment: "negative" }], error: "" }).action, "reduce");
@@ -268,12 +114,6 @@ const filteredNews = filterRelevantNews("NVDA", [
   { title: "Nvidia launches an older product", published_at: "2026-07-20T09:00:00Z" }
 ], newsNow);
 assert.deepEqual(filteredNews.map((item) => item.title), ["Nvidia signs new AI customers"]);
-assert.equal(ibkrStatusConnected({ ok: true, data: { authenticated: true, connected: true, competing: false } }), true);
-assert.equal(ibkrStatusConnected({ ok: true, data: { authenticated: false, connected: true, competing: false } }), false);
-assert.equal(ibkrStatusConnected({ ok: true, data: { competing: false } }), false);
-assert.equal(ibkrStatusConnected({ ok: false, data: { authenticated: true, connected: true, competing: false } }), false);
-assert(ibkrDiagnosis({ processes: [{ name: "ntws", title: "IBKR Desktop" }] }).summary.includes("IBKR Desktop"), "IBKR doctor should identify Desktop without API");
-assert(ibkrDiagnosis({ configuredStatus: { ok: true, data: { authenticated: true, connected: true } } }).summary.includes("connected"), "IBKR doctor should identify authenticated Gateway");
 assert(app.dailyLimitReasons({ equity: 1000, dailyLossLimit: 0.02, dailyMaxLossDollars: 25, dayPL: -30, dailyProfitTargetDollars: 0, dailyMaxProfitDollars: 0 })[0].includes("daily max loss"));
 assert(app.dailyLimitReasons({ equity: 1000, dailyLossLimit: 0.02, dailyMaxLossDollars: 0, dayPL: 55, dailyProfitTargetDollars: 50, dailyMaxProfitDollars: 0 })[0].includes("profit target"));
 assert.equal(app.estimateSetupFees(10, 20, 22).roundTrip > 0, true);
@@ -284,6 +124,7 @@ const launcher = fs.readFileSync(path.join(__dirname, "..", "start_all.ps1"), "u
 assert(dashboardHtml.includes("<title>Stock Lab — Research & Execution</title>"), "unified dashboard title should be present");
 assert(dashboardHtml.includes('id="workspace"') && dashboardHtml.includes('id="analysis-hub"'), "primary navigation targets should exist");
 assert(dashboardHtml.includes('id="summary-primary-strategy"') && dashboardHtml.includes('data-tab="protocol"'), "research focus and fixed protocol should be visible");
+assert(!/ibkr|live-submit|queue-live|FULL_AUTO|LIVE_WITH_CONFIRM/i.test(dashboardHtml + dashboardJs.replace(/IBKR_LITE|"ibkrMode"/g, "")), "broker connectivity and live trading must stay removed");
 assert(!dashboardHtml.includes('data-tab="optimizer"') && !dashboardJs.includes("optimizerResults"), "dashboard should not encourage nearby-rule optimization");
 assert(dashboardJs.includes('location.protocol === "file:"') && dashboardJs.includes("location.replace(API_BASE)"), "direct file launches should recover into the local server");
 assert(!launcher.includes("8501"), "the unified launcher must not start the retired Streamlit UI");
