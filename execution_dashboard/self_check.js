@@ -139,4 +139,13 @@ assert.equal(realBars.bars.AAPL.length, 1, "market bars must drop malformed date
 assert.equal(realBars.latestDate, "2026-12-14");
 assert.equal(validMarketBars({ is_demo: true, bars: realBars.bars }), null, "demo bars must never be served as real market data");
 
+const dollarPreview = require("./dollar-preview.js");
+const preview = dollarPreview(50, 99, 100, 0.20);
+assert.deepStrictEqual(preview, { shares: 0.5, value: 50, spread: 0.5, breakEven: 100.4, drag: 0.7 });
+assert(dollarPreview(50, 142.50, 142.84, 0.20).value <= 50, "fractional estimate cannot exceed budget");
+assert.equal(dollarPreview(50, 101, 100, 0), null, "reject crossed quotes");
+assert.equal(dollarPreview(50, 100, 100, -1), null, "reject negative fees");
+assert.equal(dollarPreview(50, NaN, 100, 0), null, "reject missing prices");
+assert(dashboardHtml.includes('id="dollar-preview"') && dashboardHtml.includes('src="dollar-preview.js"'));
+
 console.log("self-check passed");

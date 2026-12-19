@@ -139,6 +139,25 @@
           </div>
         </header>
         <div id="ticket-body"></div>
+        <details class="ticket-details" id="dollar-preview">
+          <summary>Dollar trade preview</summary>
+          <p class="muted">Long trade estimate only. Enter bid and ask manually; Stock Lab does not have live quotes. No order is created.</p>
+          <div class="settings-grid">
+            <label>Share budget ($, before fees) <input type="number" value="50" min="0.01" step="0.01"></label>
+            <label>Bid ($) <input type="number" min="0.0001" step="any" placeholder="From your quote"></label>
+            <label>Ask ($) <input type="number" min="0.0001" step="any" placeholder="From your quote"></label>
+            <label>Round-trip fees ($) <input type="number" value="0.20" min="0" step="0.01"></label>
+          </div>
+          <p class="muted" role="status"></p>
+          <dl class="ticket-grid compact">
+            <div class="kv"><dt>Est. fractional shares</dt><dd><output></output></dd></div>
+            <div class="kv"><dt>Est. share cost</dt><dd><output></output></dd></div>
+            <div class="kv"><dt>Spread cost now</dt><dd><output></output></dd></div>
+            <div class="kv"><dt>Spread + fees now</dt><dd><output></output></dd></div>
+            <div class="kv"><dt>Break-even exit bid</dt><dd><output></output></dd></div>
+          </dl>
+          <p class="muted">Uses buy at ask and sell at bid, before slippage. Fees are editable; fractional availability and rounding vary by broker.</p>
+        </details>
         <section id="research-panel" class="research-panel" aria-label="News gate">
           <span class="research-label">News</span>
           <p id="research-summary">Loading market context.</p>
@@ -307,5 +326,6 @@
     <div class="popover-actions"><button id="ui-reset" class="ghost-button" type="button">Reset all display settings</button></div>
   </div>
   <script src="app.js"></script>
+  <script src="dollar-preview.js"></script>
 </body>
 </html>

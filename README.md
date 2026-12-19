@@ -21,6 +21,8 @@ It connects to no broker and never sends a real order.
 
 Requirements: Python 3.14, Node.js 24, Windows PowerShell.
 
+On Windows, double-click **Stock Lab.vbs** (or the **Stock Lab** desktop shortcut if installed) to start the local dashboard and open your browser. It reuses an already-running dashboard; no terminal or login startup is needed.
+
 ```powershell
 git clone https://github.com/GeoCeff/stock-tester-and-simulator.git
 cd stock-tester-and-simulator
