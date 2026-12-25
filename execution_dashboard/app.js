@@ -26,7 +26,7 @@
     { key: "sector", label: "Sector", title: "Sector", value: (m) => m.sector, cell: (v) => esc(v) },
     { key: "score", label: "Score", num: true, title: "Model score 0–100: a ranking of the expected edge, not a probability", value: (m) => m.score, cell: (v) => formatNumber(v, 0) },
     { key: "myRank", label: "My Rank", num: true, title: "Your own ranking from the factors in Rank by (0–100)", value: (m, ranks) => ranks.get(m.symbol), cell: (v) => Number.isFinite(v) ? formatNumber(v, 0) : "\u2014" },
-    { key: "setup", label: "Setup", title: "Best setup for the selected holding period: PASS, REDUCE (smaller size) or REJECT", value: (m) => ({ PASS: 3, REDUCE: 2, REJECT: 1 })[watchlistSetup(m.symbol)?.status] || 0 }
+    { key: "setup", label: "Setup", title: "Best setup for the selected holding period: PASS, REDUCE (smaller size) or REJECT", value: (m, _ranks, setupLookup = watchlistSetup) => ({ PASS: 3, REDUCE: 2, REJECT: 1 })[setupLookup(m.symbol)?.status] || 0 }
   ];
   const DEFAULT_COLUMNS = ["price", "ret1", "ret20", "score", "setup"];
   // MultiSort-style factors: dir 1 = higher is better, -1 = lower is better; weight 0 = off, 1-3 = ! !! !!!.
@@ -83,6 +83,120 @@
       ranks.set(m.symbol, (value / total) * 100);
     });
     return ranks;
+  }
+
+  const WATCHLIST_PINS_KEY = "spa_watchlist_pins";
+  const MAX_PINNED_SYMBOLS = 500;
+
+  function normalizePinSymbol(value) {
+    if (typeof value !== "string") return "";
+    const clean = value.trim().toUpperCase();
+    return /^[A-Z0-9][A-Z0-9.\-]{0,15}$/.test(clean) ? clean : "";
+  }
+
+  function parsePinnedSymbols(raw) {
+    if (raw == null || raw === "") return [];
+    let list = raw;
+    if (typeof raw === "string") {
+      try {
+        list = JSON.parse(raw);
+      } catch {
+        return [];
+      }
+    } else if (raw instanceof Set) {
+      list = [...raw];
+    }
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    for (const item of list) {
+      const symbol = normalizePinSymbol(item);
+      if (!symbol || seen.has(symbol)) continue;
+      seen.add(symbol);
+      if (seen.size >= MAX_PINNED_SYMBOLS) break;
+    }
+    return [...seen];
+  }
+
+  function loadPinnedSymbols(storage = typeof localStorage !== "undefined" ? localStorage : null) {
+    if (!storage || typeof storage.getItem !== "function") return new Set();
+    try {
+      return new Set(parsePinnedSymbols(storage.getItem(WATCHLIST_PINS_KEY)));
+    } catch {
+      return new Set();
+    }
+  }
+
+  function savePinnedSymbols(pins, storage = typeof localStorage !== "undefined" ? localStorage : null) {
+    const clean = parsePinnedSymbols(pins);
+    if (!storage || typeof storage.setItem !== "function") return clean;
+    try {
+      storage.setItem(WATCHLIST_PINS_KEY, JSON.stringify(clean));
+    } catch {
+      // Storage full or restricted must not disrupt watchlist or trading gates.
+    }
+    return clean;
+  }
+
+  function togglePinnedSymbol(pins, symbol) {
+    const next = new Set(parsePinnedSymbols(pins));
+    const clean = normalizePinSymbol(symbol);
+    if (!clean) return { pins: next, pinned: false };
+    const pinned = !next.has(clean);
+    if (pinned) next.add(clean);
+    else next.delete(clean);
+    return { pins: next, pinned };
+  }
+
+  function nextVisibleSymbol(visibleSymbols, currentSymbol, step) {
+    if (!Array.isArray(visibleSymbols) || !visibleSymbols.length) return "";
+    const index = visibleSymbols.indexOf(currentSymbol);
+    if (index === -1) return step < 0 ? visibleSymbols[visibleSymbols.length - 1] : visibleSymbols[0];
+    return visibleSymbols[(index + step + visibleSymbols.length) % visibleSymbols.length];
+  }
+
+  function getWatchlistRows(metrics, options = {}) {
+    const list = Array.isArray(metrics) ? metrics : [];
+    const view = options.view === "PINNED" ? "PINNED" : "ALL";
+    const pinnedSet = new Set(parsePinnedSymbols(options.pinnedSymbols));
+    const query = String(options.query || "").trim().toUpperCase();
+    const sort = options.sort || { key: "score", dir: "desc" };
+    const key = sort.key || "score";
+    const dir = sort.dir === "asc" ? "asc" : "desc";
+    const sign = dir === "asc" ? 1 : -1;
+    const rankConfig = options.rank || defaultUi().rank;
+    const setupLookup = typeof options.setupForSymbol === "function" ? options.setupForSymbol : watchlistSetup;
+
+    // Always rank across the full underlying universe before applying view or search filters.
+    const ranks = myRanks(list, rankConfig);
+    const availableSymbols = new Set(list.map((m) => m.symbol));
+    const pinnedCount = list.filter((m) => pinnedSet.has(m.symbol)).length;
+    const missingPinnedCount = [...pinnedSet].filter((s) => !availableSymbols.has(s)).length;
+
+    const allMatches = list.filter((m) => !query || m.symbol.includes(query));
+    const visible = view === "PINNED" ? allMatches.filter((m) => pinnedSet.has(m.symbol)) : allMatches;
+    const sortColumn = WATCH_COLUMNS.find((c) => c.key === key);
+    const sortValue = (m) => sortColumn ? sortColumn.value(m, ranks, setupLookup) : m.symbol;
+
+    const rows = visible.slice().sort((a, b) => {
+      if (key === "symbol" || key === "sector") {
+        return sign * String(key === "symbol" ? a.symbol : a.sector).localeCompare(key === "symbol" ? b.symbol : b.sector) || a.symbol.localeCompare(b.symbol);
+      }
+      const av = Number(sortValue(a));
+      const bv = Number(sortValue(b));
+      return sign * ((Number.isFinite(av) ? av : -Infinity) - (Number.isFinite(bv) ? bv : -Infinity)) || a.symbol.localeCompare(b.symbol);
+    });
+
+    return {
+      rows,
+      ranks,
+      pinnedSet,
+      totalCount: list.length,
+      pinnedCount,
+      missingPinnedCount,
+      allMatchCount: allMatches.length,
+      query,
+      view
+    };
   }
 
   const STYLE_SHORT = { DAY_TRADE: "Day", OVERNIGHT_1D: "1D", SWING_5D: "5D", SWING_20D: "20D" };
@@ -971,8 +1085,13 @@
     selectedSetupId: "",
     activeTab: "journal",
     dataSource: "demo",
+    dataOrigin: "",
+    marketMeta: { source: "", latestDate: "" },
     chartRange: 66,
     rankSort: { key: "score", dir: "desc" },
+    watchlistView: "ALL",
+    pinnedSymbols: new Set(),
+    searchNavigated: false,
     ui: defaultUi(),
     mode: "ALERT_ONLY",
     paused: false,
@@ -1063,6 +1182,7 @@
     } catch {
       // ponytail: local persistence is convenience only; corrupted state falls back to defaults.
     }
+    state.pinnedSymbols = loadPinnedSymbols();
   }
 
   // Saved display preferences are untrusted input: keep only known keys and values.
@@ -1159,8 +1279,13 @@
       if (rows.length) {
         state.data = rows;
         state.dataSource = "research";
+        state.dataOrigin = "research";
+        state.marketMeta = {
+          source: typeof result.market.source === "string" ? result.market.source.trim() : "",
+          latestDate: typeof result.market.latestDate === "string" ? result.market.latestDate.trim() : ""
+        };
         // ponytail: page loads are not audit events; keep this note local so the journal stays signal.
-        state.journal.unshift({ time: journalTime(), type: "Data", message: `Loaded real daily bars through ${result.market.latestDate} for ${Object.keys(result.market.bars).length} symbols` });
+        state.journal.unshift({ time: journalTime(), type: "Data", message: `Loaded daily bars through ${result.market.latestDate} for ${Object.keys(result.market.bars).length} symbols` });
         return;
       }
     } catch {
@@ -1168,11 +1293,128 @@
     }
     state.data = generateSampleData();
     state.dataSource = "demo";
-    state.journal.unshift(journalLine("No real bar cache found: showing simulated DEMO prices. Run run_research_agent.py to load real data.", "Data"));
+    state.dataOrigin = "demo";
+    state.marketMeta = { source: "", latestDate: "" };
+    state.journal.unshift(journalLine("No real bar cache found: showing DEMO ONLY simulated prices (not for real orders). Run run_research_agent.py to load real data.", "Data"));
+  }
+
+  function currentDataSource() {
+    return state.dataOrigin || state.dataSource;
+  }
+
+  function cleanLabelText(value) {
+    return String(value ?? "").replace(/[\r\n\t]+/g, " ").trim();
+  }
+
+  function planProvenance(setup, context = {}) {
+    const hasOwn = (key) => Object.prototype.hasOwnProperty.call(context, key);
+    const sourceType = hasOwn("dataSource") ? context.dataSource : currentDataSource();
+    const rawDate = hasOwn("asOfDate")
+      ? context.asOfDate
+      : (setup?.metric?.last?.date || state.marketMeta?.latestDate || state.analysis?.latestDate || "");
+    const dateMatch = cleanLabelText(rawDate).match(/^(\d{4}-\d{2}-\d{2})$/);
+    const asOfDate = dateMatch ? dateMatch[1] : "";
+    const dateText = asOfDate ? `as of ${asOfDate}` : "date unknown";
+    const rawProvider = hasOwn("provider")
+      ? context.provider
+      : (sourceType === "research" ? state.marketMeta?.source : "");
+    const providerClean = cleanLabelText(rawProvider);
+    const provider = providerClean && !/^(unknown|unavailable|unrecorded|none)$/i.test(providerClean) ? providerClean : "";
+    const stale = context.stale === true;
+    const unavailable = context.unavailable === true || sourceType === "unavailable";
+
+    if (sourceType === "demo") {
+      return {
+        kind: "demo",
+        isDemo: true,
+        sourceType: "demo",
+        provider: "",
+        asOfDate,
+        dateText,
+        badge: "DEMO ONLY",
+        sourceLabel: `DEMO ONLY (simulated prices, ${dateText})`,
+        planTitle: "SIMULATED / EDUCATIONAL ORDER PLAN — DEMO ONLY — NOT FOR REAL ORDERS",
+        disclaimer: "Simulated/educational demo data only. NOT live quotes, NOT trade approval, and NOT for real orders.",
+        csvNote: `DEMO ONLY: simulated/educational (${dateText}); NOT for real orders; no broker action`,
+        ticketNotice: `Simulated prices (${dateText}). Educational only — NOT live quotes, NOT trade approval, NOT for real orders.`
+      };
+    }
+
+    if (unavailable) {
+      return {
+        kind: "unavailable",
+        isDemo: false,
+        sourceType: "unavailable",
+        provider: "",
+        asOfDate,
+        dateText,
+        badge: "SOURCE UNAVAILABLE",
+        sourceLabel: `data source unavailable (${dateText})`,
+        planTitle: "Order plan — data source unavailable — NOT a live quote",
+        disclaimer: `Data source unavailable (${dateText}). Not a live quote, no order approval, and not for real orders.`,
+        csvNote: `Source unavailable (${dateText}); not live quote; no order approval; manual verification required`,
+        ticketNotice: `Data source unavailable (${dateText}). Not a live quote — no order approval.`
+      };
+    }
+
+    if (sourceType === "research") {
+      const providerText = provider || "source unknown";
+      const prefix = stale ? "STALE " : "";
+      return {
+        kind: stale ? "stale" : "daily",
+        isDemo: false,
+        sourceType: "research",
+        provider,
+        asOfDate,
+        dateText,
+        badge: `${prefix}DAILY BARS`,
+        sourceLabel: `${prefix}daily bars (${providerText}, ${dateText})`,
+        planTitle: `${prefix}Daily-bar order plan — manual review only — NOT a live quote`,
+        disclaimer: `Source: ${prefix}daily bars (${providerText}, ${dateText}). Not a live quote. No order approval — manual review only.`,
+        csvNote: `${prefix}daily bars (${providerText}, ${dateText}); not live quote; no order approval; manual review only`,
+        ticketNotice: `${prefix}Daily bars (${providerText}, ${dateText}). Not a live quote — no order approval; manual review only.`
+      };
+    }
+
+    if (sourceType === "csv") {
+      const providerText = provider || "source unverified";
+      const prefix = stale ? "STALE " : "";
+      return {
+        kind: stale ? "stale" : "csv",
+        isDemo: false,
+        sourceType: "csv",
+        provider,
+        asOfDate,
+        dateText,
+        badge: `${prefix}IMPORTED CSV`,
+        sourceLabel: `${prefix}imported CSV (${providerText}, ${dateText})`,
+        planTitle: `${prefix}Imported CSV order plan — unverified source — NOT a live quote`,
+        disclaimer: `Source: ${prefix}imported CSV (${providerText}, ${dateText}). Not a live quote. No order approval — manual review only.`,
+        csvNote: `${prefix}imported CSV (${providerText}, ${dateText}); unverified source; not live quote; no order approval; manual review only`,
+        ticketNotice: `${prefix}Imported CSV (${providerText}, ${dateText}). Unverified source — not a live quote; no order approval.`
+      };
+    }
+
+    // Any unknown or unverified source (including an unconfirmed "live" string) is never classified as live.
+    const providerSuffix = provider ? ` (${provider})` : "";
+    return {
+      kind: "unknown",
+      isDemo: false,
+      sourceType: cleanLabelText(sourceType) || "unknown",
+      provider,
+      asOfDate,
+      dateText,
+      badge: "UNKNOWN SOURCE",
+      sourceLabel: `unknown source${providerSuffix} (${dateText})`,
+      planTitle: "Order plan — unknown data source — NOT a live quote",
+      disclaimer: `Data source is unknown${providerSuffix} (${dateText}). Not a live quote and no order approval — verify source independently.`,
+      csvNote: `Unknown source${providerSuffix} (${dateText}); not live quote; no order approval; verify source independently`,
+      ticketNotice: `Unknown data source${providerSuffix} (${dateText}). Not a live quote — no order approval.`
+    };
   }
 
   function dataSourceLabel() {
-    return state.dataSource === "research" ? "real daily bars" : "DEMO (simulated)";
+    return planProvenance(null).sourceLabel;
   }
 
   async function loadResearchSnapshot() {
@@ -1377,10 +1619,69 @@
         window.scrollTo(0, 0);
       });
     });
-    document.getElementById("symbol-search").addEventListener("input", renderWatchlist);
-    document.getElementById("symbol-search").addEventListener("keydown", (event) => {
-      const first = document.querySelector("#watchlist-body tr[data-symbol]");
-      if (event.key === "Enter" && first) selectSymbol(first.dataset.symbol);
+    document.querySelectorAll("[data-watchlist-view]").forEach((button) => {
+      button.addEventListener("click", () => setWatchlistView(button.dataset.watchlistView));
+    });
+    document.getElementById("watchlist-view-meta")?.addEventListener("click", (event) => {
+      if (!event.target.closest("[data-clear-search]")) return;
+      clearSymbolSearch({ focusSearch: true });
+    });
+    const watchlistBody = document.getElementById("watchlist-body");
+    watchlistBody.addEventListener("click", (event) => {
+      const pinBtn = event.target.closest("button.pin-toggle[data-pin-symbol]");
+      if (pinBtn) {
+        event.stopPropagation();
+        const rows = [...watchlistBody.querySelectorAll("tr[data-symbol]")];
+        const rowIndex = rows.indexOf(pinBtn.closest("tr[data-symbol]"));
+        handleTogglePin(pinBtn.dataset.pinSymbol, { restoreFocus: event.detail === 0, rowIndex });
+        return;
+      }
+      const cta = event.target.closest("[data-watchlist-cta]");
+      if (cta) {
+        if (cta.dataset.watchlistCta === "show-all") setWatchlistView("ALL");
+        else if (cta.dataset.watchlistCta === "clear-search") clearSymbolSearch({ focusSearch: true });
+        return;
+      }
+      const row = event.target.closest("tr[data-symbol]");
+      if (row && !event.target.closest("button, a, input, select, textarea")) {
+        selectSymbol(row.dataset.symbol);
+      }
+    });
+    watchlistBody.addEventListener("keydown", (event) => {
+      if (event.target.closest("button, a, input, select, textarea")) return;
+      const row = event.target.closest("tr[data-symbol]");
+      if (!row) return;
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      selectSymbol(row.dataset.symbol);
+    });
+    const symbolSearch = document.getElementById("symbol-search");
+    symbolSearch.addEventListener("input", () => {
+      state.searchNavigated = false;
+      renderWatchlist();
+    });
+    symbolSearch.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const moved = moveSelection(event.key === "ArrowDown" ? 1 : -1);
+        if (moved) state.searchNavigated = true;
+        return;
+      }
+      if (event.key === "Escape" && symbolSearch.value) {
+        event.preventDefault();
+        clearSymbolSearch({ focusSearch: true });
+        return;
+      }
+      if (event.key === "Enter") {
+        const visibleRows = [...document.querySelectorAll("#watchlist-body tr[data-symbol]")];
+        if (!visibleRows.length) return;
+        event.preventDefault();
+        const targetSymbol = state.searchNavigated && visibleRows.some((r) => r.dataset.symbol === state.selectedSymbol)
+          ? state.selectedSymbol
+          : visibleRows[0].dataset.symbol;
+        state.searchNavigated = false;
+        selectSymbol(targetSymbol);
+      }
     });
     document.getElementById("watchlist-head").addEventListener("click", (event) => {
       const key = event.target.closest("button[data-sort]")?.dataset.sort;
@@ -1460,7 +1761,8 @@
         document.getElementById("symbol-search").focus();
       } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !typing && document.body.dataset.view !== "hub" && !event.target.closest?.(".tabs, .app-nav, .blotter-content, details")) {
         event.preventDefault();
-        moveSelection(event.key === "ArrowDown" ? 1 : -1);
+        const focusInWatchlist = Boolean(document.activeElement?.closest?.("#watchlist-body"));
+        moveSelection(event.key === "ArrowDown" ? 1 : -1, { focusSelectedRow: focusInWatchlist });
       }
     });
     document.getElementById("paper-order").addEventListener("click", submitPaperOrder);
@@ -1507,10 +1809,10 @@
 
 
   function renderStatusBar() {
-    const demo = state.dataSource === "demo";
+    const prov = planProvenance(null);
     const source = document.getElementById("status-source");
-    source.textContent = demo ? "DEMO · simulated prices" : `Data: ${dataSourceLabel()} · through ${state.analysis.latestDate}`;
-    source.classList.toggle("is-demo", demo);
+    source.textContent = prov.isDemo ? "DEMO ONLY · simulated prices" : `Data: ${prov.sourceLabel}`;
+    source.classList.toggle("is-demo", prov.isDemo);
     document.getElementById("status-mode").textContent = `Mode: ${executionModeLabel()}`;
     document.getElementById("status-scout").textContent = `Auto Scout: ${state.autoScout ? "on" : "off"}`;
     const paused = document.getElementById("status-paused");
@@ -1527,7 +1829,7 @@
       target.innerHTML = `<b class="sq-symbol">\u2014</b><span class="muted">No symbol data</span>`;
       return;
     }
-    const demo = state.dataSource === "demo";
+    const prov = planProvenance(null, { asOfDate: metric.last?.date || "" });
     const previous = metric.rows.at(-2);
     const change = previous ? metric.price - previous.close : NaN;
     const cls = !Number.isFinite(change) || change === 0 ? "" : change > 0 ? "positive" : "negative";
@@ -1536,7 +1838,7 @@
       <span class="sq-last">${formatPrice(metric.price)}</span>
       <span class="sq-change ${cls}">${signedPrice(change)} ${formatSignedPct(metric.ret1)}</span>
       <span class="sq-meta">Vol ${metric.last.volume ? compactNumber(metric.last.volume) : "\u2014"} · H ${formatPrice(metric.last.high)} · L ${formatPrice(metric.last.low)} · ${esc(metric.sector)}</span>
-      <span class="source-badge ${demo ? "is-demo" : ""}">${demo ? "DEMO · simulated" : `Daily · ${esc(metric.last.date)}`}</span>`;
+      <span class="source-badge ${prov.isDemo ? "is-demo" : ""}">${esc(prov.badge)}${prov.isDemo ? " · simulated" : ` · ${esc(prov.dateText)}`}</span>`;
   }
 
   function render() {
@@ -1594,10 +1896,10 @@
   function renderCommandSummary() {
     const banner = document.getElementById("system-banner");
     const fileMode = typeof location !== "undefined" && location.protocol === "file:";
-    const demo = state.dataSource === "demo";
+    const prov = planProvenance(null);
     const messages = [
       fileMode ? "Offline file mode: start the local server and open http://127.0.0.1:8787 to save state and load real bars." : "",
-      demo ? "DEMO prices: no real bar cache was found, so every price, ranking, and score below is simulated. Run run_research_agent.py to load real daily bars." : ""
+      prov.isDemo ? "DEMO ONLY — simulated prices: no real bar cache was found, so every price, ranking, score, and order plan below is simulated/educational and NOT for real orders. Run run_research_agent.py to load real daily bars." : ""
     ].filter(Boolean);
     banner.textContent = messages.join(" ");
     banner.classList.toggle("is-hidden", !messages.length);
@@ -1628,10 +1930,20 @@
     summary.innerHTML = `<span class="mini-badge ${badge}">${esc(content.action)}</span> ${esc(content.label)} · ${esc(news)} · ${esc(age)}`;
   }
 
-  function decisionActionText(setup, readiness) {
-    if (!readiness.ok) return `Blocked: ${readiness.reason}`;
-    if (state.mode === "PAPER") return "Paper mode: Approve Paper records a simulated order.";
-    return "Alert only: switch Mode to Paper to record simulated orders.";
+  function decisionActionText(setup, readiness, context = {}) {
+    const prov = planProvenance(setup, context);
+    if (!readiness.ok) {
+      return prov.isDemo
+        ? `Blocked: ${readiness.reason}. DEMO ONLY (simulated prices): NOT for real orders.`
+        : `Blocked: ${readiness.reason}`;
+    }
+    if (prov.isDemo) {
+      return state.mode === "PAPER"
+        ? "DEMO ONLY (simulated prices): Approve Paper records a simulated order only; NOT for real orders."
+        : "DEMO ONLY (simulated prices): educational view only; NOT for real orders.";
+    }
+    if (state.mode === "PAPER") return `Paper mode: Approve Paper records a simulated order. ${prov.badge} — not a live quote; no order approval.`;
+    return `Alert only: ${prov.badge} — not a live quote; no order approval.`;
   }
 
   function executionModeLabel() {
@@ -2020,66 +2332,194 @@
     }
   }
 
-  function moveSelection(step) {
+  function moveSelection(step, { focusSelectedRow = false } = {}) {
     const symbols = [...document.querySelectorAll("#watchlist-body tr[data-symbol]")].map((row) => row.dataset.symbol);
-    if (!symbols.length) return;
-    const index = symbols.indexOf(state.selectedSymbol);
-    selectSymbol(symbols[(Math.max(index, 0) + step + symbols.length) % symbols.length]);
+    const next = nextVisibleSymbol(symbols, state.selectedSymbol, step);
+    if (!next) return false;
+    selectSymbol(next);
+    const selectedRow = [...document.querySelectorAll("#watchlist-body tr[data-symbol]")].find((row) => row.dataset.symbol === next);
+    selectedRow?.scrollIntoView?.({ block: "nearest" });
+    if (focusSelectedRow) selectedRow?.focus?.();
+    return true;
   }
 
   function symbolQuery() {
     return (document.getElementById("symbol-search")?.value || "").trim().toUpperCase();
   }
 
-  function bindSymbolRows(body) {
-    body.querySelectorAll("tr[data-symbol]").forEach((row) => {
-      row.addEventListener("click", () => selectSymbol(row.dataset.symbol));
-      row.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        selectSymbol(row.dataset.symbol);
-      });
-    });
+  function announceWatchlist(message) {
+    const live = document.getElementById("watchlist-live");
+    if (live) live.textContent = message;
+  }
+
+  function clearSymbolSearch({ focusSearch = false } = {}) {
+    const input = document.getElementById("symbol-search");
+    if (input) {
+      input.value = "";
+      if (focusSearch) input.focus();
+    }
+    state.searchNavigated = false;
+    renderWatchlist();
+    announceWatchlist("Cleared symbol search.");
+  }
+
+  function setWatchlistView(view, { announce = true } = {}) {
+    const next = view === "PINNED" ? "PINNED" : "ALL";
+    state.watchlistView = next;
+    state.searchNavigated = false;
+    renderWatchlist();
+    if (announce) {
+      const count = document.querySelectorAll("#watchlist-body tr[data-symbol]").length;
+      announceWatchlist(`Showing ${next === "PINNED" ? "Pinned" : "All"} watchlist, ${count} symbol${count === 1 ? "" : "s"}.`);
+    }
+  }
+
+  function handleTogglePin(symbol, { restoreFocus = false, rowIndex = -1 } = {}) {
+    const result = togglePinnedSymbol(state.pinnedSymbols, symbol);
+    state.pinnedSymbols = result.pins;
+    savePinnedSymbols(state.pinnedSymbols);
+    renderWatchlist();
+    const availablePinned = state.analysis?.metrics?.filter((m) => state.pinnedSymbols.has(m.symbol)).length || 0;
+    announceWatchlist(`${result.pinned ? "Pinned" : "Unpinned"} ${symbol}. ${availablePinned} pinned.`);
+    if (restoreFocus) {
+      const buttons = [...document.querySelectorAll("#watchlist-body button.pin-toggle")];
+      const sameButton = buttons.find((btn) => btn.dataset.pinSymbol === symbol);
+      if (sameButton) {
+        sameButton.focus();
+      } else if (buttons.length) {
+        buttons[Math.min(Math.max(rowIndex, 0), buttons.length - 1)].focus();
+      } else {
+        document.querySelector("#watchlist-body [data-watchlist-cta]")?.focus();
+      }
+    }
   }
 
   function watchlistSetup(symbol) {
-    const pool = state.analysis.setups.filter((setup) => setup.symbol === symbol && (state.selectedStyle === "ALL" || setup.style === state.selectedStyle));
+    const setups = state.analysis?.setups || [];
+    const pool = setups.filter((setup) => setup.symbol === symbol && (state.selectedStyle === "ALL" || setup.style === state.selectedStyle));
     return pool.find((setup) => setup.status !== "REJECT") || pool[0] || null;
+  }
+
+  function renderWatchlistEmptyState(viewState, colSpan) {
+    if (viewState.totalCount === 0) {
+      return `<tr class="empty-row"><td colspan="${colSpan}">Universe is empty: edit it below and Apply.</td></tr>`;
+    }
+    if (viewState.view === "PINNED" && !viewState.query) {
+      const title = viewState.missingPinnedCount > 0
+        ? "No pinned symbols in this universe"
+        : "No pinned symbols yet";
+      const hint = viewState.missingPinnedCount > 0
+        ? `${viewState.missingPinnedCount} saved pin${viewState.missingPinnedCount === 1 ? "" : "s"} ${viewState.missingPinnedCount === 1 ? "is" : "are"} outside the current universe. Star symbols in All to pin them here.`
+        : "Click the star next to any symbol in All to keep a focused shortlist here.";
+      return `
+      <tr class="empty-row">
+        <td colspan="${colSpan}">
+          <div class="watchlist-empty">
+            <span class="watchlist-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.65 5.37 5.93.86-4.29 4.18 1.01 5.91L12 17.03l-5.3 2.79 1.01-5.91-4.29-4.18 5.93-.86L12 3.5z"/></svg></span>
+            <p class="watchlist-empty-title">${esc(title)}</p>
+            <p class="watchlist-empty-copy">${esc(hint)}</p>
+            <div class="watchlist-empty-actions">
+              <button type="button" class="watchlist-cta" data-watchlist-cta="show-all">Show all symbols (${viewState.totalCount})</button>
+            </div>
+          </div>
+        </td>
+      </tr>`;
+    }
+    if (viewState.view === "PINNED" && viewState.query) {
+      const hint = viewState.allMatchCount > 0
+        ? `${viewState.allMatchCount} match${viewState.allMatchCount === 1 ? "" : "es"} available in All.`
+        : "No ticker matches this filter in Pinned or All.";
+      const showAllLabel = viewState.allMatchCount > 0
+        ? `Show in All (${viewState.allMatchCount})`
+        : "Show all symbols";
+      return `
+      <tr class="empty-row">
+        <td colspan="${colSpan}">
+          <div class="watchlist-empty">
+            <p class="watchlist-empty-title">No pinned symbols match \u201c${esc(viewState.query)}\u201d</p>
+            <p class="watchlist-empty-copy">${esc(hint)}</p>
+            <div class="watchlist-empty-actions">
+              <button type="button" class="watchlist-cta" data-watchlist-cta="show-all">${esc(showAllLabel)}</button>
+              <button type="button" class="ghost-button watchlist-cta-secondary" data-watchlist-cta="clear-search">Clear search</button>
+            </div>
+          </div>
+        </td>
+      </tr>`;
+    }
+    return `
+      <tr class="empty-row">
+        <td colspan="${colSpan}">
+          <div class="watchlist-empty watchlist-empty-compact">
+            <p class="watchlist-empty-title">No symbol matches \u201c${esc(viewState.query)}\u201d</p>
+            <div class="watchlist-empty-actions">
+              <button type="button" class="ghost-button watchlist-cta-secondary" data-watchlist-cta="clear-search">Clear search</button>
+            </div>
+          </div>
+        </td>
+      </tr>`;
   }
 
   function renderWatchlist() {
     const body = document.getElementById("watchlist-body");
+    if (!body || !state.analysis) return;
     const query = symbolQuery();
     const { key, dir } = state.rankSort;
-    const sign = dir === "asc" ? 1 : -1;
     const columns = WATCH_COLUMNS.filter((c) => state.ui.columns.includes(c.key));
-    const ranks = myRanks(state.analysis.metrics, state.ui.rank);
-    const sortColumn = WATCH_COLUMNS.find((c) => c.key === key);
-    const sortValue = (m) => sortColumn ? sortColumn.value(m, ranks) : m.symbol;
+    const viewState = getWatchlistRows(state.analysis.metrics, {
+      view: state.watchlistView,
+      pinnedSymbols: state.pinnedSymbols,
+      query,
+      sort: state.rankSort,
+      rank: state.ui.rank,
+      setupForSymbol: watchlistSetup
+    });
+
+    const allCountEl = document.getElementById("watchlist-count-all");
+    const pinnedCountEl = document.getElementById("watchlist-count-pinned");
+    if (allCountEl) allCountEl.textContent = String(viewState.totalCount);
+    if (pinnedCountEl) pinnedCountEl.textContent = String(viewState.pinnedCount);
+    document.querySelectorAll("[data-watchlist-view]").forEach((btn) => {
+      const active = btn.dataset.watchlistView === viewState.view;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+      if (btn.dataset.watchlistView === "PINNED") {
+        btn.classList.toggle("has-pins", viewState.pinnedCount > 0);
+      }
+    });
+
+    const metaEl = document.getElementById("watchlist-view-meta");
+    if (metaEl) {
+      if (viewState.query) {
+        const scopeTotal = viewState.view === "PINNED" ? viewState.pinnedCount : viewState.totalCount;
+        metaEl.innerHTML = `<span class="meta-text">${viewState.rows.length}/${scopeTotal} shown</span><button type="button" class="meta-clear" data-clear-search="true" aria-label="Clear symbol search" title="Clear symbol search">Clear</button>`;
+      } else if (viewState.view === "PINNED" && state.selectedSymbol && !viewState.pinnedSet.has(state.selectedSymbol)) {
+        metaEl.innerHTML = `<span class="meta-text" title="Selected symbol stays open in chart and order ticket">Active: <b>${esc(state.selectedSymbol)}</b></span>`;
+      } else {
+        metaEl.innerHTML = "";
+      }
+    }
+
     const headerCell = (k, label, title, num) => `<th scope="col"${num ? ' class="num"' : ""}${k === key ? ` aria-sort="${dir === "asc" ? "ascending" : "descending"}"` : ""}><button type="button" data-sort="${k}" title="${esc(title)}">${label}</button></th>`;
     document.getElementById("watchlist-head").innerHTML = `<tr>${headerCell("symbol", "Symbol", "Ticker symbol", false)}${columns.map((c) => headerCell(c.key, c.label, c.title, c.num)).join("")}</tr>`;
     const tone = (value) => value > 0 ? "positive" : value < 0 ? "negative" : "";
-    const metrics = state.analysis.metrics
-      .filter((metric) => !query || metric.symbol.includes(query))
-      .sort((a, b) => {
-        if (key === "symbol" || key === "sector") return sign * String(key === "symbol" ? a.symbol : a.sector).localeCompare(key === "symbol" ? b.symbol : b.sector);
-        const av = Number(sortValue(a)), bv = Number(sortValue(b));
-        return sign * ((Number.isFinite(av) ? av : -Infinity) - (Number.isFinite(bv) ? bv : -Infinity)) || a.symbol.localeCompare(b.symbol);
-      });
     const cell = (c, metric) => {
       if (c.key === "setup") {
         const setup = watchlistSetup(metric.symbol);
         return `<td>${setup ? `<span class="mini-badge ${setup.status.toLowerCase()}" title="${esc(setup.label)}">${setup.status}</span> <span class="setup-style">${esc(STYLE_SHORT[setup.style] || setup.style)}</span>` : "\u2014"}</td>`;
       }
-      const value = c.value(metric, ranks);
+      const value = c.value(metric, viewState.ranks);
       return `<td class="${c.num ? "num" : ""} ${c.tone ? tone(value) : ""}">${c.cell(value)}</td>`;
     };
-    body.innerHTML = metrics.length ? metrics.map((metric) => `
-      <tr class="${metric.symbol === state.selectedSymbol ? "is-selected" : ""}" data-symbol="${metric.symbol}" tabindex="0" aria-selected="${metric.symbol === state.selectedSymbol}">
-        <td><strong>${metric.symbol}</strong></td>
+    body.innerHTML = viewState.rows.length ? viewState.rows.map((metric) => {
+      const pinned = viewState.pinnedSet.has(metric.symbol);
+      const selected = metric.symbol === state.selectedSymbol;
+      const pinLabel = pinned ? `Unpin ${metric.symbol}` : `Pin ${metric.symbol}`;
+      return `
+      <tr class="${selected ? "is-selected" : ""}${pinned ? " is-pinned-row" : ""}" data-symbol="${esc(metric.symbol)}" tabindex="0" aria-selected="${selected}">
+        <td class="symbol-cell"><div class="symbol-cell-inner"><button type="button" class="pin-toggle${pinned ? " is-pinned" : ""}" data-pin-symbol="${esc(metric.symbol)}" aria-pressed="${pinned}" aria-label="${esc(pinLabel)}" title="${esc(pinLabel)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.65 5.37 5.93.86-4.29 4.18 1.01 5.91L12 17.03l-5.3 2.79 1.01-5.91-4.29-4.18 5.93-.86L12 3.5z"/></svg></button><strong>${esc(metric.symbol)}</strong></div></td>
         ${columns.map((c) => cell(c, metric)).join("")}
-      </tr>`).join("") : `<tr class="empty-row"><td colspan="${columns.length + 1}">${query ? `No symbol matches \u201c${esc(query)}\u201d.` : "Universe is empty: edit it below and Apply."}</td></tr>`;
-    bindSymbolRows(body);
+      </tr>`;
+    }).join("") : renderWatchlistEmptyState(viewState, columns.length + 1);
   }
 
   function renderPreferences() {
@@ -2146,23 +2586,29 @@
       return;
     }
     const readiness = tradeReadiness(setup);
+    const prov = planProvenance(setup);
     const status = document.getElementById("ticket-status");
-    status.textContent = readiness.status;
-    status.className = `status-badge ${readiness.statusClass}`;
+    status.textContent = prov.isDemo ? `DEMO ONLY · ${readiness.status}` : readiness.status;
+    status.className = `status-badge ${prov.isDemo ? `${readiness.ok ? "reduce" : "reject"} is-demo` : readiness.statusClass}`;
     document.getElementById("ticket-symbol").textContent = `/ ${setup.symbol}`;
     const metric = setup.metric || state.analysis.metrics.find((item) => item.symbol === setup.symbol);
-    const demo = state.dataSource === "demo";
     const action = setup.side === "LONG" ? "BUY" : "SELL";
     const tif = setup.style === "DAY_TRADE" ? "DAY" : "GTC";
-    const verdictClass = readiness.ok ? readiness.statusClass : "reject";
+    const verdictClass = !readiness.ok ? "reject" : prov.isDemo ? "reduce" : readiness.statusClass;
     const verdictText = readiness.ok
-      ? `${setup.status} · ${readiness.reason} · manual review required`
+      ? prov.isDemo
+        ? `DEMO ONLY (${setup.status}) · simulated/educational · NOT for real orders`
+        : `${setup.status} · ${readiness.reason} · ${prov.badge.toLowerCase()} · not a live quote · manual review only`
       : `${setup.status === "REJECT" ? "REJECT" : "BLOCKED"} · ${readiness.reason}`;
     const sideClass = action === "BUY" ? "buy" : "sell";
+    const noticeClass = prov.isDemo ? "is-demo" : prov.kind === "stale" || prov.kind === "unavailable" || prov.kind === "unknown" ? "is-warn" : "";
     document.getElementById("ticket-body").innerHTML = `
+      <div class="provenance-notice ${noticeClass}" role="note">
+        <strong>${esc(prov.badge)}</strong> — ${esc(prov.ticketNotice)}
+      </div>
       <div class="ticket-quote">
         <div><b>${setup.symbol}</b><small>${esc(setup.label)} \u00b7 ${esc(setup.marketRegime)}</small></div>
-        <div class="ticket-last"><b>${formatPrice(metric?.price)}</b><small class="${demo ? "is-demo" : ""}">${demo ? "DEMO close" : "last close"}</small></div>
+        <div class="ticket-last"><b>${formatPrice(metric?.price)}</b><small class="${prov.isDemo ? "is-demo" : ""}">${esc(prov.isDemo ? "DEMO ONLY · simulated close" : `${prov.badge.toLowerCase()} · ${prov.dateText}`)}</small></div>
       </div>
       <div class="side-toggle" role="group" aria-label="Side (set by the plan)">
         <span class="buy ${action === "BUY" ? "is-on" : ""}">BUY</span><span class="sell ${action === "SELL" ? "is-on" : ""}">SELL</span>
@@ -2244,12 +2690,14 @@
     return { ok: true, status: "READY", statusClass: "pass", reason: "all checks pass", reasons: [] };
   }
 
-  function orderPlanText(setup) {
+  function orderPlanText(setup, context = {}) {
+    const prov = planProvenance(setup, context);
     const action = setup.side === "LONG" ? "BUY" : "SELL";
     const exitAction = action === "BUY" ? "SELL" : "BUY";
     const tif = setup.style === "DAY_TRADE" ? "DAY" : "GTC";
     return [
-      "Manual bracket order plan",
+      prov.planTitle,
+      `Data source: ${prov.sourceLabel}`,
       `Parent: ${action} ${setup.shares} ${setup.symbol} STK SMART USD LMT ${formatNumber(setup.entry)}`,
       `Profit taker: ${exitAction} ${setup.shares} ${setup.symbol} LMT ${formatNumber(setup.target)}`,
       `Stop loss: ${exitAction} ${setup.shares} ${setup.symbol} STP ${formatNumber(setup.stop)}`,
@@ -2260,19 +2708,20 @@
       `Estimated sell fee: ${formatMoney(setup.fees.sellFee)}`,
       `Estimated round-trip fees: ${formatMoney(setup.fees.roundTrip)} / ${formatPct(setup.fees.dragPct)} drag`,
       `Expected after fees: ${formatPct(setup.netExpectedReturn)}`,
-      "Stock Lab does not send orders. Review and place it in your broker yourself."
+      prov.disclaimer
     ].join("\n");
   }
 
-  function orderPlanRows(setup) {
+  function orderPlanRows(setup, context = {}) {
+    const prov = planProvenance(setup, context);
     const action = setup.side === "LONG" ? "BUY" : "SELL";
     const exitAction = action === "BUY" ? "SELL" : "BUY";
     const tif = setup.style === "DAY_TRADE" ? "DAY" : "GTC";
     return [
       ["role", "action", "symbol", "secType", "exchange", "currency", "orderType", "quantity", "limitPrice", "stopPrice", "estimatedFee", "timeInForce", "transmit", "notes"],
-      ["parent_entry", action, setup.symbol, "STK", "SMART", "USD", "LMT", setup.shares, formatNumber(setup.entry), "", formatNumber(setup.fees.buyFee), tif, "false", "Review in your broker"],
-      ["profit_target", exitAction, setup.symbol, "STK", "SMART", "USD", "LMT", setup.shares, formatNumber(setup.target), "", formatNumber(setup.fees.sellFee), tif, "false", "Attached exit"],
-      ["stop_loss", exitAction, setup.symbol, "STK", "SMART", "USD", "STP", setup.shares, "", formatNumber(setup.stop), formatNumber(setup.fees.sellFee), tif, "false", "Attached exit"]
+      ["parent_entry", action, setup.symbol, "STK", "SMART", "USD", "LMT", setup.shares, formatNumber(setup.entry), "", formatNumber(setup.fees.buyFee), tif, "false", `Parent entry — ${prov.csvNote}`],
+      ["profit_target", exitAction, setup.symbol, "STK", "SMART", "USD", "LMT", setup.shares, formatNumber(setup.target), "", formatNumber(setup.fees.sellFee), tif, "false", `Attached profit target — ${prov.csvNote}`],
+      ["stop_loss", exitAction, setup.symbol, "STK", "SMART", "USD", "STP", setup.shares, "", formatNumber(setup.stop), formatNumber(setup.fees.sellFee), tif, "false", `Attached stop loss — ${prov.csvNote}`]
     ];
   }
 
@@ -2302,17 +2751,18 @@
 
   function exportOrderPlan() {
     const setup = selectedSetup();
+    const prov = planProvenance(setup);
     const csv = orderPlanRows(setup).map((row) => row.map(csvEscape).join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `trade_plan_${setup.symbol}_${setup.style}.csv`;
+    link.download = `trade_plan_${prov.isDemo ? "DEMO_" : ""}${setup.symbol}_${setup.style}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    state.journal.unshift(journalLine(`Exported order plan CSV for ${setup.symbol}`, "Plan"));
+    state.journal.unshift(journalLine(`Exported ${prov.badge} order plan CSV for ${setup.symbol}`, "Plan"));
     renderBlotter();
   }
 
@@ -2629,11 +3079,13 @@
         state.journal.unshift(journalLine("CSV import failed: expected symbol,date,open,high,low,close,volume", "Data"));
       } else {
         state.data = rows;
+        state.dataOrigin = "csv";
+        state.marketMeta = { source: "", latestDate: latestDate(rows) };
         refreshLocalResearch();
         state.analysis = analyze(rows, state.universe);
         markOpenOrdersToMarket();
         selectBotPick();
-        state.journal.unshift(journalLine(`Imported ${rows.length} rows from CSV`, "Data"));
+        state.journal.unshift(journalLine(`Imported ${rows.length} rows from CSV (unverified source; not live quotes)`, "Data"));
       }
       render();
     };
@@ -2927,6 +3379,14 @@
 
   return {
     DEFAULT_UNIVERSE,
+    WATCHLIST_PINS_KEY,
+    normalizePinSymbol,
+    parsePinnedSymbols,
+    loadPinnedSymbols,
+    savePinnedSymbols,
+    togglePinnedSymbol,
+    nextVisibleSymbol,
+    getWatchlistRows,
     myRanks,
     sanitizeUi,
     generateSampleData,
@@ -2944,6 +3404,10 @@
     tradeFeatures,
     researchEvidence,
     researchPanelContent,
+    planProvenance,
+    orderPlanText,
+    orderPlanRows,
+    decisionActionText,
     formatPct,
     formatMoney
   };
