@@ -71,6 +71,14 @@
           <button class="win-button" type="button" data-win-max="watchlist" aria-pressed="false" aria-label="Maximize Watchlist" title="Maximize Watchlist"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
         </div>
       </header>
+      <div class="watchlist-viewbar">
+        <div class="segmented watchlist-views" role="group" aria-label="Watchlist view">
+          <button class="watchlist-view-btn is-active" type="button" data-watchlist-view="ALL" aria-pressed="true"><span>All</span><span id="watchlist-count-all" class="view-count">0</span></button>
+          <button class="watchlist-view-btn" type="button" data-watchlist-view="PINNED" aria-pressed="false"><svg class="view-star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.65 5.37 5.93.86-4.29 4.18 1.01 5.91L12 17.03l-5.3 2.79 1.01-5.91-4.29-4.18 5.93-.86L12 3.5z"/></svg><span>Pinned</span><span id="watchlist-count-pinned" class="view-count">0</span></button>
+        </div>
+        <div id="watchlist-view-meta" class="watchlist-view-meta"></div>
+      </div>
+      <div id="watchlist-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
       <div class="panel-toolbar">
         <span class="toolbar-label" title="Show the best setup for one holding period">Setups for</span>
         <div class="filters segmented" role="group" aria-label="Trade style">

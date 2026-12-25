@@ -314,4 +314,85 @@ assert(app.decisionActionText(sampleSetup, { ok: true, reason: "all checks pass"
 assert(!dashboardJs.includes("Review and place it in your broker yourself."), "legacy encouraging broker text must be removed");
 assert(!dashboardJs.includes('"Review in your broker"'), "legacy CSV broker text must be removed");
 
+// Watchlist pinned shortlist checks (pure helpers with synthetic symbols only).
+assert.equal(typeof app.WATCHLIST_PINS_KEY, "string");
+assert(app.WATCHLIST_PINS_KEY && app.WATCHLIST_PINS_KEY !== "spa_state", "pinned symbols must use a separate localStorage key");
+
+assert.deepStrictEqual(
+  app.parsePinnedSymbols('["alpha", " BETA ", "ALPHA", "sym.1", "SYM-2", 42, null, "", "<script>", "BAD SPACE", "BAD_UNDERSCORE"]'),
+  ["ALPHA", "BETA", "SYM.1", "SYM-2"],
+  "pin parser must normalize, deduplicate, and discard malformed entries"
+);
+for (const malformed of ["", "{broken", "null", "123", "{}", "true", null, undefined]) {
+  assert.deepStrictEqual(app.parsePinnedSymbols(malformed), [], `malformed pin storage (${String(malformed)}) must fall back to empty list`);
+}
+
+const memStore = (() => {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    keys: () => [...map.keys()]
+  };
+})();
+app.savePinnedSymbols(new Set(["alpha", "beta", "ALPHA"]), memStore);
+assert.deepStrictEqual(memStore.keys(), [app.WATCHLIST_PINS_KEY], "saving pins must touch only the dedicated pin storage key");
+assert.deepStrictEqual([...app.loadPinnedSymbols(memStore)], ["ALPHA", "BETA"]);
+memStore.setItem(app.WATCHLIST_PINS_KEY, "{corrupt json");
+assert.deepStrictEqual([...app.loadPinnedSymbols(memStore)], [], "corrupt pin storage must load safely as empty");
+const throwingStore = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("quota"); } };
+assert.deepStrictEqual([...app.loadPinnedSymbols(throwingStore)], [], "throwing storage getItem must not throw");
+assert.deepStrictEqual(app.savePinnedSymbols(["ALPHA"], throwingStore), ["ALPHA"], "throwing storage setItem must not throw");
+
+const toggledOn = app.togglePinnedSymbol([], "alpha");
+assert.equal(toggledOn.pinned, true);
+assert.deepStrictEqual([...toggledOn.pins], ["ALPHA"]);
+const toggledOff = app.togglePinnedSymbol(toggledOn.pins, "ALPHA");
+assert.equal(toggledOff.pinned, false);
+assert.deepStrictEqual([...toggledOff.pins], []);
+
+const syntheticMetrics = [
+  { symbol: "ALPHA", sector: "Tech", price: 100, ret1: 0.01, ret5: 0.03, ret20: 0.08, ret60: 0.15, relative20: 0.04, vol20: 0.22, liquidity: 5e7, drawdown: -0.05, trend: 0.8, score: 82 },
+  { symbol: "BETA", sector: "Health", price: 200, ret1: -0.02, ret5: -0.01, ret20: 0.02, ret60: 0.05, relative20: -0.01, vol20: 0.18, liquidity: 3e7, drawdown: -0.08, trend: 0.6, score: 68 },
+  { symbol: "GAMMA", sector: "Energy", price: 50, ret1: 0.03, ret5: 0.05, ret20: -0.04, ret60: -0.02, relative20: -0.06, vol20: 0.35, liquidity: 2e7, drawdown: -0.15, trend: 0.4, score: 54 },
+  { symbol: "DELTA", sector: "Tech", price: 150, ret1: 0.005, ret5: 0.02, ret20: 0.05, ret60: 0.11, relative20: 0.02, vol20: 0.20, liquidity: 4e7, drawdown: -0.06, trend: 0.75, score: 75 }
+];
+const allView = app.getWatchlistRows(syntheticMetrics, { view: "ALL", pinnedSymbols: ["BETA", "OMEGA"], sort: { key: "myRank", dir: "desc" } });
+const pinnedSingleView = app.getWatchlistRows(syntheticMetrics, { view: "PINNED", pinnedSymbols: ["BETA", "OMEGA"], sort: { key: "myRank", dir: "desc" } });
+assert.equal(allView.totalCount, 4);
+assert.equal(allView.pinnedCount, 1, "pinned count must only count symbols present in the loaded universe");
+assert.equal(allView.missingPinnedCount, 1, "missing pinned symbols must be tracked without crashing");
+assert.deepStrictEqual(pinnedSingleView.rows.map((r) => r.symbol), ["BETA"], "pinned view must exclude missing symbols");
+assert.equal(
+  pinnedSingleView.ranks.get("BETA"),
+  allView.ranks.get("BETA"),
+  "My Rank in Pinned view must remain computed across the full underlying universe"
+);
+assert(Number.isFinite(pinnedSingleView.ranks.get("BETA")), "single pinned symbol must retain its full-universe rank");
+
+const pinnedSearch = app.getWatchlistRows(syntheticMetrics, { view: "PINNED", pinnedSymbols: ["ALPHA", "DELTA"], query: "del", sort: { key: "symbol", dir: "asc" } });
+assert.deepStrictEqual(pinnedSearch.rows.map((r) => r.symbol), ["DELTA"], "ticker search must filter within Pinned view");
+assert.equal(pinnedSearch.allMatchCount, 1);
+
+const pinnedSearchMiss = app.getWatchlistRows(syntheticMetrics, { view: "PINNED", pinnedSymbols: ["ALPHA"], query: "gam", sort: { key: "score", dir: "desc" } });
+assert.deepStrictEqual(pinnedSearchMiss.rows, [], "non-pinned query match must not appear in Pinned view");
+assert.equal(pinnedSearchMiss.allMatchCount, 1, "All match count should remain available for empty-state CTA");
+
+const pinnedSortedAsc = app.getWatchlistRows(syntheticMetrics, { view: "PINNED", pinnedSymbols: ["ALPHA", "GAMMA", "DELTA"], sort: { key: "price", dir: "asc" } });
+assert.deepStrictEqual(pinnedSortedAsc.rows.map((r) => r.symbol), ["GAMMA", "ALPHA", "DELTA"], "sorting must work cleanly in Pinned view");
+
+assert.equal(app.nextVisibleSymbol(["BETA", "DELTA"], "ALPHA", 1), "BETA", "ArrowDown when selected symbol is hidden must land on first visible row");
+assert.equal(app.nextVisibleSymbol(["BETA", "DELTA"], "ALPHA", -1), "DELTA", "ArrowUp when selected symbol is hidden must land on last visible row");
+assert.equal(app.nextVisibleSymbol(["BETA", "DELTA"], "BETA", 1), "DELTA", "ArrowDown must advance through filtered display");
+assert.equal(app.nextVisibleSymbol(["BETA", "DELTA"], "DELTA", 1), "BETA", "ArrowDown must wrap through filtered display");
+assert.equal(app.nextVisibleSymbol(["BETA", "DELTA"], "BETA", -1), "DELTA", "ArrowUp must wrap through filtered display");
+assert.equal(app.nextVisibleSymbol([], "ALPHA", 1), "", "empty filtered display must not switch selection");
+
+assert(dashboardHtml.includes('data-watchlist-view="ALL"') && dashboardHtml.includes('data-watchlist-view="PINNED"'), "All/Pinned view controls should be present");
+assert(dashboardHtml.includes('id="watchlist-count-all"') && dashboardHtml.includes('id="watchlist-count-pinned"'), "All/Pinned counts should be present");
+const saveStateStart = dashboardJs.indexOf("function saveState()");
+const saveStateEnd = dashboardJs.indexOf("function bestSetupForSymbol(", saveStateStart);
+const saveStateBlock = saveStateStart >= 0 && saveStateEnd > saveStateStart ? dashboardJs.slice(saveStateStart, saveStateEnd) : "";
+assert(dashboardJs.includes("WATCHLIST_PINS_KEY") && saveStateBlock.includes("spa_state") && !saveStateBlock.includes("pinnedSymbols") && !saveStateBlock.includes("WATCHLIST_PINS_KEY"), "pins must stay isolated from saveState and server/account state");
+
 console.log("self-check passed");
