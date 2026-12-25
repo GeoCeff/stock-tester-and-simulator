@@ -146,6 +146,172 @@ assert(dollarPreview(50, 142.50, 142.84, 0.20).value <= 50, "fractional estimate
 assert.equal(dollarPreview(50, 101, 100, 0), null, "reject crossed quotes");
 assert.equal(dollarPreview(50, 100, 100, -1), null, "reject negative fees");
 assert.equal(dollarPreview(50, NaN, 100, 0), null, "reject missing prices");
+assert.equal(dollarPreview(50, Infinity, 100, 0), null, "reject non-finite bid");
+assert.equal(dollarPreview(0, 99, 100, 0), null, "reject zero budget");
+assert.equal(dollarPreview(0.00005, 99, 100, 0), null, "reject budget below 0.000001 share increment");
+
+const evalBase = dollarPreview.evaluate(50, 99, 100, 0.20);
+assert.equal(evalBase.ok, true);
+assert.equal(evalBase.shares, 0.5);
+assert.equal(evalBase.value, 50);
+assert.equal(evalBase.spread, 0.5);
+assert.equal(evalBase.drag, 0.7);
+assert(Math.abs(evalBase.dragPctOfCost - 1.4) < 1e-10, "drag % must use actual share cost as denominator");
+assert.equal(evalBase.breakEven, 100.4);
+assert.equal(evalBase.breakEvenCeil, 100.4);
+assert(Math.abs(evalBase.breakEvenPctFromBid - ((100.4 - 99) / 99 * 100)) < 1e-10, "break-even % must use current bid as denominator");
+assert(Math.abs(evalBase.breakEvenPctFromAsk - 0.4) < 1e-10, "break-even % vs ask must be distinct from bid");
+assert.equal(evalBase.exit.status, "empty", "absent exit must leave exit empty without breaking basic estimates");
+
+const evalBreakEven = dollarPreview.evaluate(50, 99, 100, 0.20, 100.40);
+assert.equal(evalBreakEven.ok, true);
+assert.equal(evalBreakEven.exit.status, "ok");
+assert(Math.abs(evalBreakEven.exit.netPnl) < 1e-10, "exact break-even exit must yield zero net P/L");
+assert.equal(dollarPreview.format.signedMoney(evalBreakEven.exit.netPnl, evalBreakEven.value), "$0.00");
+assert.equal(dollarPreview.format.percent(evalBreakEven.exit.netPnlPct, { signed: true }), "0.00%");
+
+const evalPositive = dollarPreview.evaluate(50, 99, 100, 0.20, 102);
+assert(Math.abs(evalPositive.exit.netPnl - 0.8) < 1e-10, "positive exit net P/L must subtract round-trip fees");
+assert(Math.abs(evalPositive.exit.netPnlPct - 1.6) < 1e-10, "positive exit net P/L % must use actual share cost");
+assert.equal(dollarPreview.format.signedMoney(evalPositive.exit.netPnl, evalPositive.value), "+$0.80");
+assert.equal(dollarPreview.format.percent(evalPositive.exit.netPnlPct, { signed: true }), "+1.60%");
+
+const evalNegative = dollarPreview.evaluate(50, 99, 100, 0.20, 99);
+assert(Math.abs(evalNegative.exit.netPnl - (-0.7)) < 1e-10, "exiting immediately at bid must match negative drag");
+assert(Math.abs(evalNegative.exit.netPnlPct - (-1.4)) < 1e-10, "immediate exit P/L % must match negative drag %");
+assert.equal(dollarPreview.format.signedMoney(evalNegative.exit.netPnl, evalNegative.value), "-$0.70");
+assert.equal(dollarPreview.format.percent(evalNegative.exit.netPnlPct, { signed: true }), "-1.40%");
+
+const evalInvalidExit = dollarPreview.evaluate(50, 99, 100, 0.20, -5);
+assert.equal(evalInvalidExit.ok, true, "invalid optional exit must not break basic estimates");
+assert.equal(evalInvalidExit.drag, 0.7);
+assert.equal(evalInvalidExit.exit.status, "invalid");
+assert.equal(dollarPreview.evaluate(50, 99, 100, 0.20, NaN).exit.status, "invalid");
+assert.equal(dollarPreview.evaluate(50, 99, 100, 0.20, 0).exit.status, "invalid");
+assert.equal(dollarPreview.evaluate(50, 99, 100, 0.20, Infinity).exit.status, "invalid");
+assert.equal(dollarPreview.evaluate(50, 99, 100, 0.20, "").exit.status, "empty");
+
+assert.equal(dollarPreview.evaluate(50, null, 100, 0.20).errorCode, "missing_quote");
+assert.equal(dollarPreview.evaluate(50, 101, 100, 0).errorCode, "crossed_quote");
+assert.equal(dollarPreview.evaluate(50, 99, 100, -0.01).errorCode, "invalid_input");
+assert.equal(dollarPreview.evaluate(0.00005, 99, 100, 0).errorCode, "below_min_share");
+
+const evalFrac = dollarPreview.evaluate(50, 142.50, 142.84, 0.20);
+assert.equal(evalFrac.ok, true);
+assert.equal(evalFrac.shares, 0.350042);
+assert(evalFrac.value <= 50, "fractional share cost must not exceed budget");
+assert(evalFrac.breakEven > 143.41 && evalFrac.breakEven < 143.42, "fractional break-even must fall between $143.41 and $143.42");
+assert.equal(evalFrac.breakEvenCeil, 143.42, "rounded-up exit must ceil to the next whole cent");
+assert.equal(dollarPreview.format.exactPrice(evalFrac.breakEven), "$143.4114", "exact break-even must not look rounded down");
+assert(evalFrac.breakEvenCeilPctFromBid > evalFrac.breakEvenPctFromBid, "rounded-up exit % from bid must exceed exact break-even %");
+
+const evalSubCentLoss = dollarPreview.evaluate(50, 142.50, 142.84, 0.20, 143.41);
+assert(evalSubCentLoss.exit.netPnl < 0, "rounded-down $143.41 exit must be a loss, not break-even");
+assert.equal(dollarPreview.format.signedMoney(evalSubCentLoss.exit.netPnl, evalSubCentLoss.value), "-$0.0005", "tiny negative P/L must never render as false zero");
+assert.equal(dollarPreview.format.percent(evalSubCentLoss.exit.netPnlPct, { signed: true }), "-0.0010%", "tiny negative P/L % must never render as false zero");
+
+const evalSubCentGain = dollarPreview.evaluate(50, 142.50, 142.84, 0.20, 143.42);
+assert(evalSubCentGain.exit.netPnl > 0, "rounded-up $143.42 exit must not lose money");
+assert.equal(dollarPreview.format.signedMoney(evalSubCentGain.exit.netPnl, evalSubCentGain.value), "+$0.0030", "tiny positive P/L must never render as false zero");
+assert.equal(dollarPreview.format.percent(evalSubCentGain.exit.netPnlPct, { signed: true }), "+0.01%", "tiny positive P/L % must never render as false zero");
+
+const evalZeroCost = dollarPreview.evaluate(50, 100, 100, 0, 100);
+assert.equal(evalZeroCost.drag, 0);
+assert.equal(evalZeroCost.dragPctOfCost, 0);
+assert.equal(evalZeroCost.breakEvenPctFromBid, 0);
+assert.equal(dollarPreview.format.unsignedMoney(evalZeroCost.drag), "$0.00");
+assert.equal(dollarPreview.format.percent(evalZeroCost.dragPctOfCost), "0.00%");
+assert.equal(dollarPreview.format.signedMoney(-0), "$0.00");
+assert.equal(dollarPreview.format.percent(-0, { signed: true }), "0.00%");
+assert.equal(dollarPreview.format.exactPrice(100.4000001), ">$100.40", "sub-microcent overshoot must not masquerade as exact cent");
+assert.equal(dollarPreview.format.unsignedMoney(NaN), "—");
+assert.equal(dollarPreview.format.signedMoney(Infinity), "—");
+assert.equal(dollarPreview.format.percent(NaN, { signed: true }), "—");
+
 assert(dashboardHtml.includes('id="dollar-preview"') && dashboardHtml.includes('src="dollar-preview.js"'));
+assert(dashboardHtml.includes('data-field="exitBid"') && dashboardHtml.includes('data-output="dragPct"') && dashboardHtml.includes('data-output="breakEvenPctBid"'));
+
+// Order plan / CSV provenance labeling checks (pure helpers, no network or live quotes).
+const expectedCsvHeaders = ["role", "action", "symbol", "secType", "exchange", "currency", "orderType", "quantity", "limitPrice", "stopPrice", "estimatedFee", "timeInForce", "transmit", "notes"];
+const demoProv = app.planProvenance(sampleSetup, { dataSource: "demo", asOfDate: "2026-06-19", provider: "Yahoo Finance" });
+assert.equal(demoProv.kind, "demo");
+assert.equal(demoProv.isDemo, true);
+assert.equal(demoProv.badge, "DEMO ONLY");
+assert.equal(demoProv.provider, "", "demo provenance must not attach a real provider name");
+assert(demoProv.sourceLabel.includes("DEMO ONLY") && demoProv.sourceLabel.includes("2026-06-19"));
+
+const demoPlan = app.orderPlanText(sampleSetup, { dataSource: "demo", asOfDate: "2026-06-19" });
+assert(demoPlan.split("\n")[0].includes("DEMO ONLY") && demoPlan.split("\n")[0].includes("SIMULATED / EDUCATIONAL") && demoPlan.split("\n")[0].includes("NOT FOR REAL ORDERS"), "demo order plan title must warn it is simulated and not for real orders");
+assert(demoPlan.includes(`Data source: ${demoProv.sourceLabel}`), "demo order plan must include explicit data source line");
+assert(demoPlan.includes(`BUY ${sampleSetup.shares} ${sampleSetup.symbol}`), "demo order plan must keep existing order numbers unchanged");
+assert(!/place it in your broker|review in your broker/i.test(demoPlan), "demo order plan must not encourage broker placement");
+
+const demoRows = app.orderPlanRows(sampleSetup, { dataSource: "demo", asOfDate: "2026-06-19" });
+assert.deepStrictEqual(demoRows[0], expectedCsvHeaders, "CSV schema/columns must remain unchanged");
+assert.equal(demoRows.length, 4, "CSV must keep header + 3 bracket rows");
+for (const row of demoRows.slice(1)) {
+  assert.equal(row[12], "false", "CSV transmit column must stay false");
+  assert(row[13].includes("DEMO ONLY") && row[13].includes("simulated/educational") && row[13].includes("NOT for real orders") && row[13].includes("2026-06-19"), "every demo CSV row note must disclose simulated/educational demo provenance and date");
+  assert(!/place it in your broker|review in your broker/i.test(row[13]), "demo CSV row notes must not encourage broker placement");
+  assert(row.every((cell) => !/^[=+\-@\r\n\t]/.test(String(cell)) && !/<script|javascript:/i.test(String(cell))), "CSV cells must not contain executable output");
+}
+
+const realProvKnown = app.planProvenance(sampleSetup, { dataSource: "research", asOfDate: "2026-12-14", provider: "Yahoo Finance" });
+assert.equal(realProvKnown.kind, "daily");
+assert.equal(realProvKnown.isDemo, false);
+assert.equal(realProvKnown.badge, "DAILY BARS");
+assert(realProvKnown.sourceLabel.includes("Yahoo Finance") && realProvKnown.sourceLabel.includes("2026-12-14"));
+const realPlanKnown = app.orderPlanText(sampleSetup, { dataSource: "research", asOfDate: "2026-12-14", provider: "Yahoo Finance" });
+assert(realPlanKnown.includes("NOT a live quote") && realPlanKnown.includes("No order approval") && realPlanKnown.includes("Yahoo Finance") && realPlanKnown.includes("2026-12-14"));
+assert(!/place it in your broker/i.test(realPlanKnown), "daily-bar order plan must not encourage broker placement");
+const realRowsKnown = app.orderPlanRows(sampleSetup, { dataSource: "research", asOfDate: "2026-12-14", provider: "Yahoo Finance" });
+assert.deepStrictEqual(realRowsKnown[0], expectedCsvHeaders);
+for (const row of realRowsKnown.slice(1)) {
+  assert.equal(row[12], "false", "daily-bar CSV transmit must stay false");
+  assert(row[13].includes("daily bars") && row[13].includes("Yahoo Finance") && row[13].includes("2026-12-14") && row[13].includes("not live quote") && row[13].includes("no order approval"));
+}
+assert.equal(realRowsKnown[1][7], demoRows[1][7], "provenance labeling must keep share quantity unchanged");
+assert.equal(realRowsKnown[1][8], demoRows[1][8], "provenance labeling must keep limitPrice unchanged");
+assert.equal(realRowsKnown[2][8], demoRows[2][8], "provenance labeling must keep profit_target limitPrice unchanged");
+assert.equal(realRowsKnown[3][9], demoRows[3][9], "provenance labeling must keep stopPrice unchanged");
+assert.equal(realRowsKnown[1][10], demoRows[1][10], "provenance labeling must keep estimatedFee unchanged");
+
+const realProvNoMeta = app.planProvenance(sampleSetup, { dataSource: "research", asOfDate: "bad-date", provider: "" });
+assert(realProvNoMeta.sourceLabel.includes("source unknown") && realProvNoMeta.sourceLabel.includes("date unknown"), "missing provider/date must not be invented");
+
+const staleProv = app.planProvenance(sampleSetup, { dataSource: "research", asOfDate: "2026-01-02", provider: "Yahoo Finance", stale: true });
+assert.equal(staleProv.kind, "stale");
+assert(staleProv.badge.includes("STALE") && staleProv.csvNote.includes("STALE"));
+
+const csvProv = app.planProvenance(sampleSetup, { dataSource: "csv", asOfDate: "2026-12-10" });
+assert.equal(csvProv.kind, "csv");
+assert(csvProv.sourceLabel.includes("imported CSV") && csvProv.sourceLabel.includes("source unverified") && csvProv.sourceLabel.includes("2026-12-10"));
+
+const unavailableProv = app.planProvenance(sampleSetup, { dataSource: "research", asOfDate: "", unavailable: true });
+assert.equal(unavailableProv.kind, "unavailable");
+assert.equal(unavailableProv.badge, "SOURCE UNAVAILABLE");
+assert(unavailableProv.csvNote.includes("Source unavailable") && unavailableProv.csvNote.includes("date unknown"));
+
+for (const unknownSrc of ["unknown", "live", "", null]) {
+  const unknownProv = app.planProvenance(sampleSetup, { dataSource: unknownSrc, asOfDate: "" });
+  assert.equal(unknownProv.kind, "unknown", `source ${String(unknownSrc)} must stay unknown and never become live`);
+  assert.equal(unknownProv.badge, "UNKNOWN SOURCE");
+  assert(unknownProv.disclaimer.includes("Not a live quote") && unknownProv.disclaimer.includes("no order approval"));
+  const unknownRows = app.orderPlanRows(sampleSetup, { dataSource: unknownSrc, asOfDate: "" });
+  for (const row of unknownRows.slice(1)) {
+    assert.equal(row[12], "false");
+    assert(row[13].includes("Unknown source") && row[13].includes("not live quote") && row[13].includes("no order approval"));
+    assert(row.every((cell) => !/^[=+\-@\r\n\t]/.test(String(cell))));
+  }
+}
+
+const sanitizedProvider = app.planProvenance(sampleSetup, { dataSource: "research", asOfDate: "2026-12-14", provider: "Feed\r\n=CMD()" });
+assert(!/[\r\n]/.test(sanitizedProvider.sourceLabel) && !/[\r\n]/.test(sanitizedProvider.csvNote), "control chars in provider must not inject lines");
+
+assert(app.decisionActionText(sampleSetup, { ok: true, reason: "passes with reduced sizing" }, { dataSource: "demo" }).includes("DEMO ONLY"));
+assert(app.decisionActionText(sampleSetup, { ok: true, reason: "all checks pass" }, { dataSource: "research", asOfDate: "2026-12-14" }).includes("not a live quote"));
+
+assert(!dashboardJs.includes("Review and place it in your broker yourself."), "legacy encouraging broker text must be removed");
+assert(!dashboardJs.includes('"Review in your broker"'), "legacy CSV broker text must be removed");
 
 console.log("self-check passed");

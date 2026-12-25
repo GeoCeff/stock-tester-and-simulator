@@ -141,22 +141,37 @@
         <div id="ticket-body"></div>
         <details class="ticket-details" id="dollar-preview">
           <summary>Dollar trade preview</summary>
-          <p class="muted">Long trade estimate only. Enter bid and ask manually; Stock Lab does not have live quotes. No order is created.</p>
+          <p class="muted" id="dp-intro">Long trade estimate only. Enter bid and ask manually; Stock Lab does not have live quotes. No order is created.</p>
           <div class="settings-grid">
-            <label>Share budget ($, before fees) <input type="number" value="50" min="0.01" step="0.01"></label>
-            <label>Bid ($) <input type="number" min="0.0001" step="any" placeholder="From your quote"></label>
-            <label>Ask ($) <input type="number" min="0.0001" step="any" placeholder="From your quote"></label>
-            <label>Round-trip fees ($) <input type="number" value="0.20" min="0" step="0.01"></label>
+            <label for="dp-budget">Share budget ($, before fees)<input id="dp-budget" data-field="budget" type="number" inputmode="decimal" value="50" min="0.01" step="0.01" aria-describedby="dp-status"></label>
+            <label for="dp-fees">Round-trip fees ($)<input id="dp-fees" data-field="fees" type="number" inputmode="decimal" value="0.20" min="0" step="0.01" aria-describedby="dp-status"></label>
+            <label for="dp-bid">Bid ($)<input id="dp-bid" data-field="bid" type="number" inputmode="decimal" min="0.0001" step="any" placeholder="From your quote" aria-describedby="dp-status"></label>
+            <label for="dp-ask">Ask ($)<input id="dp-ask" data-field="ask" type="number" inputmode="decimal" min="0.0001" step="any" placeholder="From your quote" aria-describedby="dp-status"></label>
           </div>
-          <p class="muted" role="status"></p>
-          <dl class="ticket-grid compact">
-            <div class="kv"><dt>Est. fractional shares</dt><dd><output></output></dd></div>
-            <div class="kv"><dt>Est. share cost</dt><dd><output></output></dd></div>
-            <div class="kv"><dt>Spread cost now</dt><dd><output></output></dd></div>
-            <div class="kv"><dt>Spread + fees now</dt><dd><output></output></dd></div>
-            <div class="kv"><dt>Break-even exit bid</dt><dd><output></output></dd></div>
+          <p class="muted dp-status" id="dp-status" role="status" aria-live="polite"></p>
+          <dl class="ticket-grid compact" aria-label="Immediate cost and break-even estimates">
+            <div class="kv"><dt>Est. fractional shares</dt><dd><output data-output="shares" for="dp-budget dp-ask">—</output></dd></div>
+            <div class="kv"><dt>Est. share cost</dt><dd><output data-output="value" for="dp-budget dp-ask">—</output></dd></div>
+            <div class="kv"><dt>Spread cost now</dt><dd><output data-output="spread" for="dp-budget dp-bid dp-ask">—</output></dd></div>
+            <div class="kv"><dt>Spread + fees now</dt><dd><output data-output="drag" for="dp-budget dp-bid dp-ask dp-fees">—</output></dd></div>
+            <div class="kv"><dt>Drag (% of share cost)</dt><dd><output data-output="dragPct" for="dp-budget dp-bid dp-ask dp-fees">—</output></dd></div>
+            <div class="kv"><dt>Exact break-even bid</dt><dd><output data-output="breakEvenExact" for="dp-budget dp-ask dp-fees">—</output></dd></div>
+            <div class="kv"><dt>Break-even vs bid</dt><dd><output data-output="breakEvenPctBid" for="dp-budget dp-bid dp-ask dp-fees">—</output></dd></div>
+            <div class="kv"><dt>Break-even vs ask</dt><dd><output data-output="breakEvenPctAsk" for="dp-budget dp-ask dp-fees">—</output></dd></div>
+            <div class="kv"><dt>Rounded-up exit ($0.01)</dt><dd><output data-output="breakEvenCeil" for="dp-budget dp-ask dp-fees">—</output></dd></div>
+            <div class="kv"><dt>Rounded-up vs bid</dt><dd><output data-output="breakEvenCeilPctBid" for="dp-budget dp-bid dp-ask dp-fees">—</output></dd></div>
           </dl>
-          <p class="muted">Uses buy at ask and sell at bid, before slippage. Fees are editable; fractional availability and rounding vary by broker.</p>
+          <div class="dp-exit-section">
+            <div class="settings-grid dp-exit-grid">
+              <label class="full-width" for="dp-exit-bid">Hypothetical exit bid ($, optional)<input id="dp-exit-bid" data-field="exitBid" type="number" inputmode="decimal" min="0.0001" step="any" placeholder="Optional — not a prediction" aria-describedby="dp-exit-status dp-note"></label>
+            </div>
+            <p class="muted dp-status" id="dp-exit-status" role="status" aria-live="polite"></p>
+            <dl class="ticket-grid compact dp-exit-out" aria-label="Optional hypothetical exit estimates">
+              <div class="kv"><dt>Est. net P/L ($)</dt><dd><output data-output="exitPnl" for="dp-budget dp-ask dp-fees dp-exit-bid">—</output></dd></div>
+              <div class="kv"><dt>Est. net P/L (% of cost)</dt><dd><output data-output="exitPnlPct" for="dp-budget dp-ask dp-fees dp-exit-bid">—</output></dd></div>
+            </dl>
+          </div>
+          <p class="muted dp-note" id="dp-note">Buys at ask, sells at bid, before slippage; fees editable, broker rounding varies. Drag % and net P/L % use actual share cost (shares × ask, before fees). Break-even % uses current bid unless labeled vs ask. Exact break-even is unrounded; rounded-up exit rounds up to $0.01 so net P/L is not negative. Optional exit is manual only, not a prediction or recommendation.</p>
         </details>
         <section id="research-panel" class="research-panel" aria-label="News gate">
           <span class="research-label">News</span>

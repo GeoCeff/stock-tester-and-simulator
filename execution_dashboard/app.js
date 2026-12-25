@@ -971,6 +971,8 @@
     selectedSetupId: "",
     activeTab: "journal",
     dataSource: "demo",
+    dataOrigin: "",
+    marketMeta: { source: "", latestDate: "" },
     chartRange: 66,
     rankSort: { key: "score", dir: "desc" },
     ui: defaultUi(),
@@ -1159,8 +1161,13 @@
       if (rows.length) {
         state.data = rows;
         state.dataSource = "research";
+        state.dataOrigin = "research";
+        state.marketMeta = {
+          source: typeof result.market.source === "string" ? result.market.source.trim() : "",
+          latestDate: typeof result.market.latestDate === "string" ? result.market.latestDate.trim() : ""
+        };
         // ponytail: page loads are not audit events; keep this note local so the journal stays signal.
-        state.journal.unshift({ time: journalTime(), type: "Data", message: `Loaded real daily bars through ${result.market.latestDate} for ${Object.keys(result.market.bars).length} symbols` });
+        state.journal.unshift({ time: journalTime(), type: "Data", message: `Loaded daily bars through ${result.market.latestDate} for ${Object.keys(result.market.bars).length} symbols` });
         return;
       }
     } catch {
@@ -1168,11 +1175,128 @@
     }
     state.data = generateSampleData();
     state.dataSource = "demo";
-    state.journal.unshift(journalLine("No real bar cache found: showing simulated DEMO prices. Run run_research_agent.py to load real data.", "Data"));
+    state.dataOrigin = "demo";
+    state.marketMeta = { source: "", latestDate: "" };
+    state.journal.unshift(journalLine("No real bar cache found: showing DEMO ONLY simulated prices (not for real orders). Run run_research_agent.py to load real data.", "Data"));
+  }
+
+  function currentDataSource() {
+    return state.dataOrigin || state.dataSource;
+  }
+
+  function cleanLabelText(value) {
+    return String(value ?? "").replace(/[\r\n\t]+/g, " ").trim();
+  }
+
+  function planProvenance(setup, context = {}) {
+    const hasOwn = (key) => Object.prototype.hasOwnProperty.call(context, key);
+    const sourceType = hasOwn("dataSource") ? context.dataSource : currentDataSource();
+    const rawDate = hasOwn("asOfDate")
+      ? context.asOfDate
+      : (setup?.metric?.last?.date || state.marketMeta?.latestDate || state.analysis?.latestDate || "");
+    const dateMatch = cleanLabelText(rawDate).match(/^(\d{4}-\d{2}-\d{2})$/);
+    const asOfDate = dateMatch ? dateMatch[1] : "";
+    const dateText = asOfDate ? `as of ${asOfDate}` : "date unknown";
+    const rawProvider = hasOwn("provider")
+      ? context.provider
+      : (sourceType === "research" ? state.marketMeta?.source : "");
+    const providerClean = cleanLabelText(rawProvider);
+    const provider = providerClean && !/^(unknown|unavailable|unrecorded|none)$/i.test(providerClean) ? providerClean : "";
+    const stale = context.stale === true;
+    const unavailable = context.unavailable === true || sourceType === "unavailable";
+
+    if (sourceType === "demo") {
+      return {
+        kind: "demo",
+        isDemo: true,
+        sourceType: "demo",
+        provider: "",
+        asOfDate,
+        dateText,
+        badge: "DEMO ONLY",
+        sourceLabel: `DEMO ONLY (simulated prices, ${dateText})`,
+        planTitle: "SIMULATED / EDUCATIONAL ORDER PLAN — DEMO ONLY — NOT FOR REAL ORDERS",
+        disclaimer: "Simulated/educational demo data only. NOT live quotes, NOT trade approval, and NOT for real orders.",
+        csvNote: `DEMO ONLY: simulated/educational (${dateText}); NOT for real orders; no broker action`,
+        ticketNotice: `Simulated prices (${dateText}). Educational only — NOT live quotes, NOT trade approval, NOT for real orders.`
+      };
+    }
+
+    if (unavailable) {
+      return {
+        kind: "unavailable",
+        isDemo: false,
+        sourceType: "unavailable",
+        provider: "",
+        asOfDate,
+        dateText,
+        badge: "SOURCE UNAVAILABLE",
+        sourceLabel: `data source unavailable (${dateText})`,
+        planTitle: "Order plan — data source unavailable — NOT a live quote",
+        disclaimer: `Data source unavailable (${dateText}). Not a live quote, no order approval, and not for real orders.`,
+        csvNote: `Source unavailable (${dateText}); not live quote; no order approval; manual verification required`,
+        ticketNotice: `Data source unavailable (${dateText}). Not a live quote — no order approval.`
+      };
+    }
+
+    if (sourceType === "research") {
+      const providerText = provider || "source unknown";
+      const prefix = stale ? "STALE " : "";
+      return {
+        kind: stale ? "stale" : "daily",
+        isDemo: false,
+        sourceType: "research",
+        provider,
+        asOfDate,
+        dateText,
+        badge: `${prefix}DAILY BARS`,
+        sourceLabel: `${prefix}daily bars (${providerText}, ${dateText})`,
+        planTitle: `${prefix}Daily-bar order plan — manual review only — NOT a live quote`,
+        disclaimer: `Source: ${prefix}daily bars (${providerText}, ${dateText}). Not a live quote. No order approval — manual review only.`,
+        csvNote: `${prefix}daily bars (${providerText}, ${dateText}); not live quote; no order approval; manual review only`,
+        ticketNotice: `${prefix}Daily bars (${providerText}, ${dateText}). Not a live quote — no order approval; manual review only.`
+      };
+    }
+
+    if (sourceType === "csv") {
+      const providerText = provider || "source unverified";
+      const prefix = stale ? "STALE " : "";
+      return {
+        kind: stale ? "stale" : "csv",
+        isDemo: false,
+        sourceType: "csv",
+        provider,
+        asOfDate,
+        dateText,
+        badge: `${prefix}IMPORTED CSV`,
+        sourceLabel: `${prefix}imported CSV (${providerText}, ${dateText})`,
+        planTitle: `${prefix}Imported CSV order plan — unverified source — NOT a live quote`,
+        disclaimer: `Source: ${prefix}imported CSV (${providerText}, ${dateText}). Not a live quote. No order approval — manual review only.`,
+        csvNote: `${prefix}imported CSV (${providerText}, ${dateText}); unverified source; not live quote; no order approval; manual review only`,
+        ticketNotice: `${prefix}Imported CSV (${providerText}, ${dateText}). Unverified source — not a live quote; no order approval.`
+      };
+    }
+
+    // Any unknown or unverified source (including an unconfirmed "live" string) is never classified as live.
+    const providerSuffix = provider ? ` (${provider})` : "";
+    return {
+      kind: "unknown",
+      isDemo: false,
+      sourceType: cleanLabelText(sourceType) || "unknown",
+      provider,
+      asOfDate,
+      dateText,
+      badge: "UNKNOWN SOURCE",
+      sourceLabel: `unknown source${providerSuffix} (${dateText})`,
+      planTitle: "Order plan — unknown data source — NOT a live quote",
+      disclaimer: `Data source is unknown${providerSuffix} (${dateText}). Not a live quote and no order approval — verify source independently.`,
+      csvNote: `Unknown source${providerSuffix} (${dateText}); not live quote; no order approval; verify source independently`,
+      ticketNotice: `Unknown data source${providerSuffix} (${dateText}). Not a live quote — no order approval.`
+    };
   }
 
   function dataSourceLabel() {
-    return state.dataSource === "research" ? "real daily bars" : "DEMO (simulated)";
+    return planProvenance(null).sourceLabel;
   }
 
   async function loadResearchSnapshot() {
@@ -1507,10 +1631,10 @@
 
 
   function renderStatusBar() {
-    const demo = state.dataSource === "demo";
+    const prov = planProvenance(null);
     const source = document.getElementById("status-source");
-    source.textContent = demo ? "DEMO · simulated prices" : `Data: ${dataSourceLabel()} · through ${state.analysis.latestDate}`;
-    source.classList.toggle("is-demo", demo);
+    source.textContent = prov.isDemo ? "DEMO ONLY · simulated prices" : `Data: ${prov.sourceLabel}`;
+    source.classList.toggle("is-demo", prov.isDemo);
     document.getElementById("status-mode").textContent = `Mode: ${executionModeLabel()}`;
     document.getElementById("status-scout").textContent = `Auto Scout: ${state.autoScout ? "on" : "off"}`;
     const paused = document.getElementById("status-paused");
@@ -1527,7 +1651,7 @@
       target.innerHTML = `<b class="sq-symbol">\u2014</b><span class="muted">No symbol data</span>`;
       return;
     }
-    const demo = state.dataSource === "demo";
+    const prov = planProvenance(null, { asOfDate: metric.last?.date || "" });
     const previous = metric.rows.at(-2);
     const change = previous ? metric.price - previous.close : NaN;
     const cls = !Number.isFinite(change) || change === 0 ? "" : change > 0 ? "positive" : "negative";
@@ -1536,7 +1660,7 @@
       <span class="sq-last">${formatPrice(metric.price)}</span>
       <span class="sq-change ${cls}">${signedPrice(change)} ${formatSignedPct(metric.ret1)}</span>
       <span class="sq-meta">Vol ${metric.last.volume ? compactNumber(metric.last.volume) : "\u2014"} · H ${formatPrice(metric.last.high)} · L ${formatPrice(metric.last.low)} · ${esc(metric.sector)}</span>
-      <span class="source-badge ${demo ? "is-demo" : ""}">${demo ? "DEMO · simulated" : `Daily · ${esc(metric.last.date)}`}</span>`;
+      <span class="source-badge ${prov.isDemo ? "is-demo" : ""}">${esc(prov.badge)}${prov.isDemo ? " · simulated" : ` · ${esc(prov.dateText)}`}</span>`;
   }
 
   function render() {
@@ -1594,10 +1718,10 @@
   function renderCommandSummary() {
     const banner = document.getElementById("system-banner");
     const fileMode = typeof location !== "undefined" && location.protocol === "file:";
-    const demo = state.dataSource === "demo";
+    const prov = planProvenance(null);
     const messages = [
       fileMode ? "Offline file mode: start the local server and open http://127.0.0.1:8787 to save state and load real bars." : "",
-      demo ? "DEMO prices: no real bar cache was found, so every price, ranking, and score below is simulated. Run run_research_agent.py to load real daily bars." : ""
+      prov.isDemo ? "DEMO ONLY — simulated prices: no real bar cache was found, so every price, ranking, score, and order plan below is simulated/educational and NOT for real orders. Run run_research_agent.py to load real daily bars." : ""
     ].filter(Boolean);
     banner.textContent = messages.join(" ");
     banner.classList.toggle("is-hidden", !messages.length);
@@ -1628,10 +1752,20 @@
     summary.innerHTML = `<span class="mini-badge ${badge}">${esc(content.action)}</span> ${esc(content.label)} · ${esc(news)} · ${esc(age)}`;
   }
 
-  function decisionActionText(setup, readiness) {
-    if (!readiness.ok) return `Blocked: ${readiness.reason}`;
-    if (state.mode === "PAPER") return "Paper mode: Approve Paper records a simulated order.";
-    return "Alert only: switch Mode to Paper to record simulated orders.";
+  function decisionActionText(setup, readiness, context = {}) {
+    const prov = planProvenance(setup, context);
+    if (!readiness.ok) {
+      return prov.isDemo
+        ? `Blocked: ${readiness.reason}. DEMO ONLY (simulated prices): NOT for real orders.`
+        : `Blocked: ${readiness.reason}`;
+    }
+    if (prov.isDemo) {
+      return state.mode === "PAPER"
+        ? "DEMO ONLY (simulated prices): Approve Paper records a simulated order only; NOT for real orders."
+        : "DEMO ONLY (simulated prices): educational view only; NOT for real orders.";
+    }
+    if (state.mode === "PAPER") return `Paper mode: Approve Paper records a simulated order. ${prov.badge} — not a live quote; no order approval.`;
+    return `Alert only: ${prov.badge} — not a live quote; no order approval.`;
   }
 
   function executionModeLabel() {
@@ -2146,23 +2280,29 @@
       return;
     }
     const readiness = tradeReadiness(setup);
+    const prov = planProvenance(setup);
     const status = document.getElementById("ticket-status");
-    status.textContent = readiness.status;
-    status.className = `status-badge ${readiness.statusClass}`;
+    status.textContent = prov.isDemo ? `DEMO ONLY · ${readiness.status}` : readiness.status;
+    status.className = `status-badge ${prov.isDemo ? `${readiness.ok ? "reduce" : "reject"} is-demo` : readiness.statusClass}`;
     document.getElementById("ticket-symbol").textContent = `/ ${setup.symbol}`;
     const metric = setup.metric || state.analysis.metrics.find((item) => item.symbol === setup.symbol);
-    const demo = state.dataSource === "demo";
     const action = setup.side === "LONG" ? "BUY" : "SELL";
     const tif = setup.style === "DAY_TRADE" ? "DAY" : "GTC";
-    const verdictClass = readiness.ok ? readiness.statusClass : "reject";
+    const verdictClass = !readiness.ok ? "reject" : prov.isDemo ? "reduce" : readiness.statusClass;
     const verdictText = readiness.ok
-      ? `${setup.status} · ${readiness.reason} · manual review required`
+      ? prov.isDemo
+        ? `DEMO ONLY (${setup.status}) · simulated/educational · NOT for real orders`
+        : `${setup.status} · ${readiness.reason} · ${prov.badge.toLowerCase()} · not a live quote · manual review only`
       : `${setup.status === "REJECT" ? "REJECT" : "BLOCKED"} · ${readiness.reason}`;
     const sideClass = action === "BUY" ? "buy" : "sell";
+    const noticeClass = prov.isDemo ? "is-demo" : prov.kind === "stale" || prov.kind === "unavailable" || prov.kind === "unknown" ? "is-warn" : "";
     document.getElementById("ticket-body").innerHTML = `
+      <div class="provenance-notice ${noticeClass}" role="note">
+        <strong>${esc(prov.badge)}</strong> — ${esc(prov.ticketNotice)}
+      </div>
       <div class="ticket-quote">
         <div><b>${setup.symbol}</b><small>${esc(setup.label)} \u00b7 ${esc(setup.marketRegime)}</small></div>
-        <div class="ticket-last"><b>${formatPrice(metric?.price)}</b><small class="${demo ? "is-demo" : ""}">${demo ? "DEMO close" : "last close"}</small></div>
+        <div class="ticket-last"><b>${formatPrice(metric?.price)}</b><small class="${prov.isDemo ? "is-demo" : ""}">${esc(prov.isDemo ? "DEMO ONLY · simulated close" : `${prov.badge.toLowerCase()} · ${prov.dateText}`)}</small></div>
       </div>
       <div class="side-toggle" role="group" aria-label="Side (set by the plan)">
         <span class="buy ${action === "BUY" ? "is-on" : ""}">BUY</span><span class="sell ${action === "SELL" ? "is-on" : ""}">SELL</span>
@@ -2244,12 +2384,14 @@
     return { ok: true, status: "READY", statusClass: "pass", reason: "all checks pass", reasons: [] };
   }
 
-  function orderPlanText(setup) {
+  function orderPlanText(setup, context = {}) {
+    const prov = planProvenance(setup, context);
     const action = setup.side === "LONG" ? "BUY" : "SELL";
     const exitAction = action === "BUY" ? "SELL" : "BUY";
     const tif = setup.style === "DAY_TRADE" ? "DAY" : "GTC";
     return [
-      "Manual bracket order plan",
+      prov.planTitle,
+      `Data source: ${prov.sourceLabel}`,
       `Parent: ${action} ${setup.shares} ${setup.symbol} STK SMART USD LMT ${formatNumber(setup.entry)}`,
       `Profit taker: ${exitAction} ${setup.shares} ${setup.symbol} LMT ${formatNumber(setup.target)}`,
       `Stop loss: ${exitAction} ${setup.shares} ${setup.symbol} STP ${formatNumber(setup.stop)}`,
@@ -2260,19 +2402,20 @@
       `Estimated sell fee: ${formatMoney(setup.fees.sellFee)}`,
       `Estimated round-trip fees: ${formatMoney(setup.fees.roundTrip)} / ${formatPct(setup.fees.dragPct)} drag`,
       `Expected after fees: ${formatPct(setup.netExpectedReturn)}`,
-      "Stock Lab does not send orders. Review and place it in your broker yourself."
+      prov.disclaimer
     ].join("\n");
   }
 
-  function orderPlanRows(setup) {
+  function orderPlanRows(setup, context = {}) {
+    const prov = planProvenance(setup, context);
     const action = setup.side === "LONG" ? "BUY" : "SELL";
     const exitAction = action === "BUY" ? "SELL" : "BUY";
     const tif = setup.style === "DAY_TRADE" ? "DAY" : "GTC";
     return [
       ["role", "action", "symbol", "secType", "exchange", "currency", "orderType", "quantity", "limitPrice", "stopPrice", "estimatedFee", "timeInForce", "transmit", "notes"],
-      ["parent_entry", action, setup.symbol, "STK", "SMART", "USD", "LMT", setup.shares, formatNumber(setup.entry), "", formatNumber(setup.fees.buyFee), tif, "false", "Review in your broker"],
-      ["profit_target", exitAction, setup.symbol, "STK", "SMART", "USD", "LMT", setup.shares, formatNumber(setup.target), "", formatNumber(setup.fees.sellFee), tif, "false", "Attached exit"],
-      ["stop_loss", exitAction, setup.symbol, "STK", "SMART", "USD", "STP", setup.shares, "", formatNumber(setup.stop), formatNumber(setup.fees.sellFee), tif, "false", "Attached exit"]
+      ["parent_entry", action, setup.symbol, "STK", "SMART", "USD", "LMT", setup.shares, formatNumber(setup.entry), "", formatNumber(setup.fees.buyFee), tif, "false", `Parent entry — ${prov.csvNote}`],
+      ["profit_target", exitAction, setup.symbol, "STK", "SMART", "USD", "LMT", setup.shares, formatNumber(setup.target), "", formatNumber(setup.fees.sellFee), tif, "false", `Attached profit target — ${prov.csvNote}`],
+      ["stop_loss", exitAction, setup.symbol, "STK", "SMART", "USD", "STP", setup.shares, "", formatNumber(setup.stop), formatNumber(setup.fees.sellFee), tif, "false", `Attached stop loss — ${prov.csvNote}`]
     ];
   }
 
@@ -2302,17 +2445,18 @@
 
   function exportOrderPlan() {
     const setup = selectedSetup();
+    const prov = planProvenance(setup);
     const csv = orderPlanRows(setup).map((row) => row.map(csvEscape).join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `trade_plan_${setup.symbol}_${setup.style}.csv`;
+    link.download = `trade_plan_${prov.isDemo ? "DEMO_" : ""}${setup.symbol}_${setup.style}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    state.journal.unshift(journalLine(`Exported order plan CSV for ${setup.symbol}`, "Plan"));
+    state.journal.unshift(journalLine(`Exported ${prov.badge} order plan CSV for ${setup.symbol}`, "Plan"));
     renderBlotter();
   }
 
@@ -2629,11 +2773,13 @@
         state.journal.unshift(journalLine("CSV import failed: expected symbol,date,open,high,low,close,volume", "Data"));
       } else {
         state.data = rows;
+        state.dataOrigin = "csv";
+        state.marketMeta = { source: "", latestDate: latestDate(rows) };
         refreshLocalResearch();
         state.analysis = analyze(rows, state.universe);
         markOpenOrdersToMarket();
         selectBotPick();
-        state.journal.unshift(journalLine(`Imported ${rows.length} rows from CSV`, "Data"));
+        state.journal.unshift(journalLine(`Imported ${rows.length} rows from CSV (unverified source; not live quotes)`, "Data"));
       }
       render();
     };
@@ -2944,6 +3090,10 @@
     tradeFeatures,
     researchEvidence,
     researchPanelContent,
+    planProvenance,
+    orderPlanText,
+    orderPlanRows,
+    decisionActionText,
     formatPct,
     formatMoney
   };

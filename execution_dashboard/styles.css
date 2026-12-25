@@ -581,6 +581,23 @@ tbody tr.is-selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .ticket-verdict.reduce { background: var(--warn-soft); color: var(--warn); }
 .ticket-verdict.reject { background: var(--down-soft); color: var(--down); }
 
+.status-badge.is-demo { border: 1px solid var(--warn); background: var(--warn-soft); color: var(--warn); }
+.provenance-notice {
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--inset);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.provenance-notice.is-demo,
+.provenance-notice.is-warn {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.provenance-notice.is-demo strong { letter-spacing: .04em; }
+
 .reason-list { display: grid; gap: 3px; }
 .reason-list span { padding-left: 10px; border-left: 2px solid rgba(255, 95, 102, .5); color: #ffb8bc; font-size: var(--fs-sm); }
 
@@ -590,11 +607,22 @@ tbody tr.is-selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .ticket-details > .ticket-grid { padding: 8px 12px; }
 #dollar-preview .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #dollar-preview input { width: 100%; min-width: 0; }
+#dollar-preview input[aria-invalid="true"] { border-color: var(--down); }
 #dollar-preview p { margin: 6px 12px; font-size: var(--fs-sm); }
 #dollar-preview p:empty { display: none; }
+#dollar-preview .dp-status.is-invalid { color: var(--down); }
+#dollar-preview .dp-status.is-incomplete { color: var(--warn); }
 #dollar-preview dl, #dollar-preview dd { margin: 0; }
+#dollar-preview .kv { gap: 8px; font-size: var(--fs-sm); }
 #dollar-preview dt { color: var(--muted); }
-#dollar-preview dd { text-align: right; font-weight: 600; }
+#dollar-preview dd { text-align: right; font-weight: 600; white-space: nowrap; }
+#dollar-preview[data-state="invalid"] dd,
+#dollar-preview[data-state="incomplete"] dd,
+#dollar-preview[data-exit-state="invalid"] .dp-exit-out dd { color: var(--faint); }
+#dollar-preview .dp-exit-section { border-top: 1px solid var(--line); }
+#dollar-preview .dp-exit-grid { padding: 8px 14px 4px; }
+#dollar-preview .dp-exit-out { padding: 4px 12px 8px; }
+#dollar-preview .dp-note { padding-bottom: 6px; font-size: var(--fs-xs); line-height: 1.4; }
 .gate-list { display: grid; gap: 2px; padding: 8px 12px; }
 .gate-row { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-md); }
 .gate-row span:first-child { color: var(--text-2); }
