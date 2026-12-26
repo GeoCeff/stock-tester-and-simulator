@@ -22,11 +22,11 @@
     { key: "relative20", label: "vs SPY", num: true, tone: true, title: "20-day return minus the S&P 500 (SPY) 20-day return: positive means it beat the market", value: (m) => m.relative20, cell: (v) => formatSignedPct(v) },
     { key: "vol20", label: "Volatility", num: true, title: "Annualised volatility of daily returns over 20 days: higher means bigger daily swings", value: (m) => m.vol20, cell: (v) => formatPct(v, 0) },
     { key: "liquidity", label: "Avg $ Vol", num: true, title: "Average dollars traded per day over 20 days: higher is easier to fill", value: (m) => m.liquidity, cell: (v) => compactNumber(v) },
-    { key: "trend", label: "Trend", num: true, title: "Trend score 0–100 from price vs its 50- and 200-day averages", value: (m) => m.trend * 100, cell: (v) => formatNumber(v, 0) },
+    { key: "trend", label: "Trend", num: true, title: "Trend score 0–100 from price vs its 50- and 200-day averages", value: (m) => m.trend, cell: (v) => formatNumber(v * 100, 0) },
     { key: "sector", label: "Sector", title: "Sector", value: (m) => m.sector, cell: (v) => esc(v) },
     { key: "score", label: "Score", num: true, title: "Model score 0–100: a ranking of the expected edge, not a probability", value: (m) => m.score, cell: (v) => formatNumber(v, 0) },
     { key: "myRank", label: "My Rank", num: true, title: "Your own ranking from the factors in Rank by (0–100)", value: (m, ranks) => ranks.get(m.symbol), cell: (v) => Number.isFinite(v) ? formatNumber(v, 0) : "\u2014" },
-    { key: "setup", label: "Setup", title: "Best setup for the selected holding period: PASS, REDUCE (smaller size) or REJECT", value: (m, _ranks, setupLookup = watchlistSetup) => ({ PASS: 3, REDUCE: 2, REJECT: 1 })[setupLookup(m.symbol)?.status] || 0 }
+    { key: "setup", label: "Setup", title: "Best setup for the selected holding period: PASS, REDUCE (smaller size) or REJECT", value: (m, _ranks, setupLookup = watchlistSetup) => ({ PASS: 3, REDUCE: 2, REJECT: 1 })[setupLookup(m.symbol)?.status] }
   ];
   const DEFAULT_COLUMNS = ["price", "ret1", "ret20", "score", "setup"];
   // MultiSort-style factors: dir 1 = higher is better, -1 = lower is better; weight 0 = off, 1-3 = ! !! !!!.
@@ -154,6 +154,11 @@
     return visibleSymbols[(index + step + visibleSymbols.length) % visibleSymbols.length];
   }
 
+  function watchNumber(value) {
+    if (typeof value === "string" && value.trim()) value = Number(value);
+    return Number.isFinite(value) ? value : null;
+  }
+
   function getWatchlistRows(metrics, options = {}) {
     const list = Array.isArray(metrics) ? metrics : [];
     const view = options.view === "PINNED" ? "PINNED" : "ALL";
@@ -181,9 +186,11 @@
       if (key === "symbol" || key === "sector") {
         return sign * String(key === "symbol" ? a.symbol : a.sector).localeCompare(key === "symbol" ? b.symbol : b.sector) || a.symbol.localeCompare(b.symbol);
       }
-      const av = Number(sortValue(a));
-      const bv = Number(sortValue(b));
-      return sign * ((Number.isFinite(av) ? av : -Infinity) - (Number.isFinite(bv) ? bv : -Infinity)) || a.symbol.localeCompare(b.symbol);
+      const av = watchNumber(sortValue(a));
+      const bv = watchNumber(sortValue(b));
+      if (av === null && bv !== null) return 1;
+      if (bv === null && av !== null) return -1;
+      return av === bv ? a.symbol.localeCompare(b.symbol) : sign * (av - bv);
     });
 
     return {
@@ -2507,7 +2514,9 @@
         const setup = watchlistSetup(metric.symbol);
         return `<td>${setup ? `<span class="mini-badge ${setup.status.toLowerCase()}" title="${esc(setup.label)}">${setup.status}</span> <span class="setup-style">${esc(STYLE_SHORT[setup.style] || setup.style)}</span>` : "\u2014"}</td>`;
       }
-      const value = c.value(metric, viewState.ranks);
+      const raw = c.value(metric, viewState.ranks);
+      const value = c.num ? watchNumber(raw) : raw;
+      if (c.num && value === null) return '<td class="num">\u2014</td>';
       return `<td class="${c.num ? "num" : ""} ${c.tone ? tone(value) : ""}">${c.cell(value)}</td>`;
     };
     body.innerHTML = viewState.rows.length ? viewState.rows.map((metric) => {
