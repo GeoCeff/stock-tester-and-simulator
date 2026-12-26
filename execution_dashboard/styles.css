@@ -414,6 +414,14 @@ body {
   border-bottom: 1px solid var(--line);
 }
 .watchlist-views { flex: none; }
+#watchlist-sector {
+  flex: 1 1 108px;
+  min-width: 0;
+  max-width: 160px;
+  padding: 3px 6px;
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+}
 .segmented .watchlist-view-btn { gap: 5px; padding: 0 8px; }
 .watchlist-view-btn .view-star {
   width: 12px;
