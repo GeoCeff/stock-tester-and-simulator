@@ -395,4 +395,17 @@ const saveStateEnd = dashboardJs.indexOf("function bestSetupForSymbol(", saveSta
 const saveStateBlock = saveStateStart >= 0 && saveStateEnd > saveStateStart ? dashboardJs.slice(saveStateStart, saveStateEnd) : "";
 assert(dashboardJs.includes("WATCHLIST_PINS_KEY") && saveStateBlock.includes("spa_state") && !saveStateBlock.includes("pinnedSymbols") && !saveStateBlock.includes("WATCHLIST_PINS_KEY"), "pins must stay isolated from saveState and server/account state");
 
+// Optional educational evidence guide checks (pure HTML helper, no DOM or market data).
+const dashboardCss = fs.readFileSync(path.join(__dirname, "styles.css"), "utf8");
+const guideHtml = app.evidenceGuideHtml();
+assert(guideHtml.includes('<details class="ticket-details evidence-guide"') && !/<details[^>]*\bopen\b/.test(guideHtml), "evidence guide must be optional and collapsed by default");
+assert(guideHtml.includes("<summary>") && guideHtml.includes("<dl ") && guideHtml.includes("<dt>") && guideHtml.includes("<dd>"), "evidence guide must use accessible native details and definition-list markup");
+assert(guideHtml.includes("Walk-forward") && guideHtml.includes("Holdout") && guideHtml.includes("Sample-size") && guideHtml.includes("Simulated vs. actual"), "evidence guide must cover walk-forward, holdout, sample-size/paper validation, and simulated vs actual evidence");
+assert(guideHtml.includes("30 closed paper trades") && guideHtml.includes("5+ symbols") && guideHtml.includes("90+ calendar days") && guideHtml.includes("60%+") && guideHtml.includes("1.20+") && guideHtml.includes("15%"), "evidence guide must reflect exact project validation thresholds");
+assert(guideHtml.includes("DEMO ONLY") && guideHtml.includes("Shadow") && guideHtml.includes("survivorship bias") && guideHtml.includes("news_action: pass"), "evidence guide must distinguish demo, backtest, shadow, and qualifying paper evidence");
+assert(guideHtml.includes("do not guarantee future outcomes") && guideHtml.includes("No trading approval"), "evidence guide must clearly disclaim future guarantees and trading approval");
+assert(guideHtml.includes("no broker connection") && guideHtml.includes("places no real orders"), "evidence guide must clarify Stock Lab places no real orders");
+assert.equal((dashboardJs.match(/\$\{evidenceGuideHtml\(\)\}/g) || []).length, 2, "evidence guide should be rendered once each on strategy (Backtests) and evidence views without duplicating copy");
+assert(dashboardCss.includes(".evidence-guide") && dashboardCss.includes(".evidence-guide-grid") && dashboardCss.includes(".evidence-guide-item"), "evidence guide styles must reuse the research panel stylesheet");
+
 console.log("self-check passed");

@@ -961,6 +961,75 @@ body[data-view="trade"] .analysis-hub.is-collapsed .tab.dock-tab { display: inli
 .health-card span { color: var(--muted); font-size: var(--fs-sm); }
 .health-card strong { overflow-wrap: anywhere; font-size: var(--fs-md); font-weight: 600; }
 
+/* Optional educational evidence guide (reuses .ticket-details and .provenance-notice tokens) */
+.evidence-guide {
+  margin: 10px 14px 12px;
+  border: 1px solid var(--line);
+}
+.evidence-guide > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  list-style: none;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.evidence-guide > summary::-webkit-details-marker { display: none; }
+.evidence-guide > summary:hover { background: var(--hover); color: var(--text); }
+.evidence-guide > summary::after {
+  content: "\203A";
+  flex: none;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  transition: transform .15s;
+}
+.evidence-guide[open] > summary::after { transform: rotate(90deg); }
+.evidence-guide-tag {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+}
+.evidence-guide-body {
+  display: grid;
+  gap: var(--gap);
+  padding: 10px 12px 12px;
+}
+.evidence-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--gap);
+  margin: 0;
+}
+.evidence-guide-item {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--r);
+  background: var(--raised);
+}
+.evidence-guide-item dt {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.evidence-guide-item dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+.evidence-guide-note {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+
 /* Research / Backtests / Portfolio / Activity: the hub as a full workspace */
 body[data-view="hub"] .workspace { display: none; }
 body[data-view="hub"] .analysis-hub { grid-area: main; height: auto; min-height: 420px; margin-top: var(--gap); }
@@ -1185,7 +1254,10 @@ kbd {
   .mode-select select { flex: 1; min-height: 36px; }
   .chart-body { height: 300px; }
   .risk-grid,
-  .settings-grid { grid-template-columns: 1fr; }
+  .settings-grid,
+  .evidence-guide-grid { grid-template-columns: 1fr; }
+  .evidence-guide { margin: 8px 10px 10px; }
+  .evidence-guide > summary { min-height: 40px; white-space: normal; }
   .analysis-hub { display: block; }
 }
 

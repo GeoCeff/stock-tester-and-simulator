@@ -2802,6 +2802,45 @@
     return state.orders.reduce((sum, order) => sum + order.riskDollars, 0);
   }
 
+  const EVIDENCE_GUIDE_ITEMS = [
+    {
+      term: "Walk-forward (development folds)",
+      body: "Rules are tested across earlier time periods using only data available at each point, then replayed with the same entry, stop, target, max-hold, cost, and slot limits on a shared calendar for the 20-stock universe plus SPY. It checks whether results held up across more than one past stretch."
+    },
+    {
+      term: "Holdout (protected final window)",
+      body: "A separate block of dates kept untouched while rules are checked, like a sealed final exam. Routine monitoring keeps the frozen SWING_20D / low_vol_trend lane out of another final-holdout test; a new holdout needs genuinely new data and predeclared authorization."
+    },
+    {
+      term: "Sample-size & paper validation",
+      body: "A handful of wins is not proof. One exact fingerprinted plan needs at least 30 closed paper trades across 5+ symbols and 90+ calendar days, with 60%+ positive symbols, positive cost-adjusted expectancy, profit factor 1.20+, and max drawdown within 15%. Changing a rule starts a new lane."
+    },
+    {
+      term: "Simulated vs. actual evidence",
+      body: "DEMO ONLY uses synthetic prices when no real bar cache exists. Backtests and Replay simulate past daily bars (subject to survivorship bias from today's 20 stocks). Shadow tracks real data for diagnostics only. Qualifying paper evidence counts only closed real-data trades with exact news_action: pass. Stock Lab has no broker connection and places no real orders."
+    }
+  ];
+  const EVIDENCE_GUIDE_DISCLAIMER = "Historical simulations, backtests, and paper results do not guarantee future outcomes. No trading approval, investment recommendation, or broker execution is implied — even a PASS is a paper-trading candidate for manual review only.";
+
+  function evidenceGuideHtml() {
+    const items = EVIDENCE_GUIDE_ITEMS.map((item) => `
+      <div class="evidence-guide-item">
+        <dt>${esc(item.term)}</dt>
+        <dd>${esc(item.body)}</dd>
+      </div>`).join("");
+    return `
+      <details class="ticket-details evidence-guide" aria-label="Educational evidence guide">
+        <summary>
+          <span>Evidence guide: how to read these results</span>
+          <span class="evidence-guide-tag">Optional</span>
+        </summary>
+        <div class="evidence-guide-body">
+          <dl class="evidence-guide-grid">${items}</dl>
+          <p class="provenance-notice is-warn evidence-guide-note" role="note">${esc(EVIDENCE_GUIDE_DISCLAIMER)}</p>
+        </div>
+      </details>`;
+  }
+
   function renderBlotter() {
     document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("is-active", tab.dataset.tab === state.activeTab));
     document.querySelectorAll(".tab-group").forEach((group) => {
@@ -2846,6 +2885,7 @@
           ["B", "Defensive / low beta", "Future challenger", "Separately registered experiment only", "Materially new point-in-time data"],
           ["Parked", "Other trend and mean-reversion variants", "Cooling down", "No nearby filters or threshold tuning", "A distinct predeclared hypothesis"]
         ])}
+        ${evidenceGuideHtml()}
       `;
     } else if (state.activeTab === "evidence") {
       const evidence = researchEvidence(state.researchAgent);
@@ -2883,6 +2923,7 @@
           <div class="health-card"><span>${evidence.holdoutExposed ? "Holdout ID" : "Window ID"}</span><strong>${evidence.holdout.id || "unavailable"}</strong></div>
           <div class="health-card"><span>Next valid action</span><strong>${evidence.nextAction}</strong></div>
         </div>
+        ${evidenceGuideHtml()}
       `;
     } else if (state.activeTab === "sectors") {
       target.innerHTML = table(["Sector", "Symbols", "Ready", "Best", "Avg score", "Avg expected", "Avg vol", "Avg drawdown"], sectorRows());
@@ -3412,6 +3453,9 @@
     setupLearningNodes,
     tradeFeatures,
     researchEvidence,
+    EVIDENCE_GUIDE_ITEMS,
+    EVIDENCE_GUIDE_DISCLAIMER,
+    evidenceGuideHtml,
     researchPanelContent,
     planProvenance,
     orderPlanText,
