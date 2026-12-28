@@ -23,7 +23,7 @@
     { key: "vol20", label: "Volatility", num: true, title: "Annualised volatility of daily returns over 20 days: higher means bigger daily swings", value: (m) => m.vol20, cell: (v) => formatPct(v, 0) },
     { key: "liquidity", label: "Avg $ Vol", num: true, title: "Average dollars traded per day over 20 days: higher is easier to fill", value: (m) => m.liquidity, cell: (v) => compactNumber(v) },
     { key: "trend", label: "Trend", num: true, title: "Trend score 0–100 from price vs its 50- and 200-day averages", value: (m) => m.trend, cell: (v) => formatNumber(v * 100, 0) },
-    { key: "sector", label: "Sector", title: "Sector", value: (m) => m.sector, cell: (v) => esc(v) },
+    { key: "sector", label: "Sector", title: "Sector", value: watchSector, cell: (v) => esc(v) },
     { key: "score", label: "Score", num: true, title: "Model score 0–100: a ranking of the expected edge, not a probability", value: (m) => m.score, cell: (v) => formatNumber(v, 0) },
     { key: "myRank", label: "My Rank", num: true, title: "Your own ranking from the factors in Rank by (0–100)", value: (m, ranks) => ranks.get(m.symbol), cell: (v) => Number.isFinite(v) ? formatNumber(v, 0) : "\u2014" },
     { key: "setup", label: "Setup", title: "Best setup for the selected holding period: PASS, REDUCE (smaller size) or REJECT", value: (m, _ranks, setupLookup = watchlistSetup) => ({ PASS: 3, REDUCE: 2, REJECT: 1 })[setupLookup(m.symbol)?.status] }
@@ -159,6 +159,11 @@
     return Number.isFinite(value) ? value : null;
   }
 
+  function watchSector(metric) {
+    const sector = typeof metric.sector === "string" ? metric.sector.trim() : "";
+    return !sector || /^(unknown|imported|unavailable|n\/a)$/i.test(sector) ? "Unknown" : sector;
+  }
+
   function getWatchlistRows(metrics, options = {}) {
     const list = Array.isArray(metrics) ? metrics : [];
     const view = options.view === "PINNED" ? "PINNED" : "ALL";
@@ -177,14 +182,17 @@
     const pinnedCount = list.filter((m) => pinnedSet.has(m.symbol)).length;
     const missingPinnedCount = [...pinnedSet].filter((s) => !availableSymbols.has(s)).length;
 
-    const allMatches = list.filter((m) => !query || m.symbol.includes(query));
-    const visible = view === "PINNED" ? allMatches.filter((m) => pinnedSet.has(m.symbol)) : allMatches;
+    const sectors = [...new Set(list.map(watchSector))].sort((a, b) => a.localeCompare(b));
+    const sector = sectors.includes(options.sector) ? options.sector : "";
+    const allMatches = list.filter((m) => (!sector || watchSector(m) === sector) && (!query || m.symbol.includes(query)));
+    const pinnedMatches = allMatches.filter((m) => pinnedSet.has(m.symbol));
+    const visible = view === "PINNED" ? pinnedMatches : allMatches;
     const sortColumn = WATCH_COLUMNS.find((c) => c.key === key);
     const sortValue = (m) => sortColumn ? sortColumn.value(m, ranks, setupLookup) : m.symbol;
 
     const rows = visible.slice().sort((a, b) => {
       if (key === "symbol" || key === "sector") {
-        return sign * String(key === "symbol" ? a.symbol : a.sector).localeCompare(key === "symbol" ? b.symbol : b.sector) || a.symbol.localeCompare(b.symbol);
+        return sign * sortValue(a).localeCompare(sortValue(b)) || a.symbol.localeCompare(b.symbol);
       }
       const av = watchNumber(sortValue(a));
       const bv = watchNumber(sortValue(b));
@@ -200,6 +208,9 @@
       totalCount: list.length,
       pinnedCount,
       missingPinnedCount,
+      sectors,
+      sector,
+      pinnedMatchCount: pinnedMatches.length,
       allMatchCount: allMatches.length,
       query,
       view
@@ -1646,7 +1657,11 @@
       const cta = event.target.closest("[data-watchlist-cta]");
       if (cta) {
         if (cta.dataset.watchlistCta === "show-all") setWatchlistView("ALL");
-        else if (cta.dataset.watchlistCta === "clear-search") clearSymbolSearch({ focusSearch: true });
+        else if (cta.dataset.watchlistCta === "clear-sector") {
+          sectorFilter.value = "";
+          sectorFilter.focus();
+          applySectorFilter();
+        } else if (cta.dataset.watchlistCta === "clear-search") clearSymbolSearch({ focusSearch: true });
         return;
       }
       const row = event.target.closest("tr[data-symbol]");
@@ -1662,6 +1677,14 @@
       event.preventDefault();
       selectSymbol(row.dataset.symbol);
     });
+    const sectorFilter = document.getElementById("watchlist-sector");
+    function applySectorFilter() {
+      state.searchNavigated = false;
+      renderWatchlist();
+      const count = watchlistBody.querySelectorAll("tr[data-symbol]").length;
+      announceWatchlist(`${sectorFilter.value || "All sectors"}, ${count} symbol${count === 1 ? "" : "s"} shown.`);
+    }
+    sectorFilter.addEventListener("change", applySectorFilter);
     const symbolSearch = document.getElementById("symbol-search");
     symbolSearch.addEventListener("input", () => {
       state.searchNavigated = false;
@@ -2411,6 +2434,19 @@
     if (viewState.totalCount === 0) {
       return `<tr class="empty-row"><td colspan="${colSpan}">Universe is empty: edit it below and Apply.</td></tr>`;
     }
+    if (viewState.sector) {
+      const pinned = viewState.view === "PINNED";
+      return `<tr class="empty-row"><td colspan="${colSpan}">
+        <div class="watchlist-empty watchlist-empty-compact">
+          <p class="watchlist-empty-title">No ${pinned ? "pinned " : ""}symbols match in ${esc(viewState.sector)}</p>
+          <div class="watchlist-empty-actions">
+            ${pinned && viewState.allMatchCount ? `<button type="button" class="watchlist-cta" data-watchlist-cta="show-all">Show in All (${viewState.allMatchCount})</button>` : ""}
+            <button type="button" class="ghost-button watchlist-cta-secondary" data-watchlist-cta="clear-sector">All sectors</button>
+            ${viewState.query ? '<button type="button" class="ghost-button watchlist-cta-secondary" data-watchlist-cta="clear-search">Clear search</button>' : ""}
+          </div>
+        </div>
+      </td></tr>`;
+    }
     if (viewState.view === "PINNED" && !viewState.query) {
       const title = viewState.missingPinnedCount > 0
         ? "No pinned symbols in this universe"
@@ -2472,7 +2508,9 @@
     const query = symbolQuery();
     const { key, dir } = state.rankSort;
     const columns = WATCH_COLUMNS.filter((c) => state.ui.columns.includes(c.key));
+    const sectorFilter = document.getElementById("watchlist-sector");
     const viewState = getWatchlistRows(state.analysis.metrics, {
+      sector: sectorFilter.value,
       view: state.watchlistView,
       pinnedSymbols: state.pinnedSymbols,
       query,
@@ -2481,10 +2519,15 @@
       setupForSymbol: watchlistSetup
     });
 
+    const { sectors, sector } = viewState;
+    if (sectorFilter.options.length !== sectors.length + 1 || sectors.some((name, i) => sectorFilter.options[i + 1].value !== name)) {
+      sectorFilter.replaceChildren(new Option("All sectors", ""), ...sectors.map((name) => new Option(name, name)));
+      sectorFilter.value = sector;
+    }
     const allCountEl = document.getElementById("watchlist-count-all");
     const pinnedCountEl = document.getElementById("watchlist-count-pinned");
-    if (allCountEl) allCountEl.textContent = String(viewState.totalCount);
-    if (pinnedCountEl) pinnedCountEl.textContent = String(viewState.pinnedCount);
+    if (allCountEl) allCountEl.textContent = String(viewState.allMatchCount);
+    if (pinnedCountEl) pinnedCountEl.textContent = String(viewState.pinnedMatchCount);
     document.querySelectorAll("[data-watchlist-view]").forEach((btn) => {
       const active = btn.dataset.watchlistView === viewState.view;
       btn.classList.toggle("is-active", active);
@@ -2499,7 +2542,7 @@
       if (viewState.query) {
         const scopeTotal = viewState.view === "PINNED" ? viewState.pinnedCount : viewState.totalCount;
         metaEl.innerHTML = `<span class="meta-text">${viewState.rows.length}/${scopeTotal} shown</span><button type="button" class="meta-clear" data-clear-search="true" aria-label="Clear symbol search" title="Clear symbol search">Clear</button>`;
-      } else if (viewState.view === "PINNED" && state.selectedSymbol && !viewState.pinnedSet.has(state.selectedSymbol)) {
+      } else if ((sector || viewState.view === "PINNED") && state.selectedSymbol && !viewState.rows.some((m) => m.symbol === state.selectedSymbol)) {
         metaEl.innerHTML = `<span class="meta-text" title="Selected symbol stays open in chart and order ticket">Active: <b>${esc(state.selectedSymbol)}</b></span>`;
       } else {
         metaEl.innerHTML = "";

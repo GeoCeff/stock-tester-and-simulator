@@ -76,6 +76,9 @@
           <button class="watchlist-view-btn is-active" type="button" data-watchlist-view="ALL" aria-pressed="true"><span>All</span><span id="watchlist-count-all" class="view-count">0</span></button>
           <button class="watchlist-view-btn" type="button" data-watchlist-view="PINNED" aria-pressed="false"><svg class="view-star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.65 5.37 5.93.86-4.29 4.18 1.01 5.91L12 17.03l-5.3 2.79 1.01-5.91-4.29-4.18 5.93-.86L12 3.5z"/></svg><span>Pinned</span><span id="watchlist-count-pinned" class="view-count">0</span></button>
         </div>
+        <select id="watchlist-sector" aria-label="Filter watchlist by sector">
+          <option value="">All sectors</option>
+        </select>
         <div id="watchlist-view-meta" class="watchlist-view-meta"></div>
       </div>
       <div id="watchlist-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
